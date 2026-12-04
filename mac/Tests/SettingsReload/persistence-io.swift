@@ -1,21 +1,26 @@
 import Cocoa
 import InputMethodKit
 final class QuietPanel {
- func hide(owner:ObjectIdentifier){}
- func show(_ v:RimeView,below:NSRect,vertical:Bool,owner:ObjectIdentifier,refreshCaret:@escaping ()->NSRect?){}
+ func hide(owner:ObjectIdentifier? = nil){}
+ func show(_ v:RimeView,below:NSRect,vertical:Bool,owner:ObjectIdentifier,refreshCaret:(()->NSRect?)?=nil,onSelect:((Int)->Void)?=nil,onPage:((Bool)->Void)?=nil){}
+ func owns(_ owner:ObjectIdentifier)->Bool {false}
 }
 final class AppDelegate:NSObject,NSApplicationDelegate {static var engine:Engine!;static let panel=QuietPanel();@objc func showSettings(){}}
 let app=NSApplication.shared;app.setActivationPolicy(.prohibited)
 let root=CommandLine.arguments[1];AppDelegate.engine=Engine(sharedDir:root+"/data",userDir:root+"/controller-user")
 let e=AppDelegate.engine!;try e.start();try e.apply(e.settings);var failures=0
 func check(_ ok:Bool,_ name:String,_ detail:[String:Any]=[:]) {var r=detail;r["case"]=name;r["pass"]=ok;print(String(data:try! JSONSerialization.data(withJSONObject:r,options:[.sortedKeys]),encoding:.utf8)!);if !ok{failures += 1}}
+func sendKey(_ c:KINFXInputController,_ client:Any,_ code:Int,_ text:String,_ flags:NSEvent.ModifierFlags=[])->Bool {
+ let ev=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:0,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:UInt16(code))!
+ return c.handle(ev,client:client)
+}
 let codes:[Character:Int]=["v":9,"d":2,"h":4,"e":14,"l":37,"o":31,"1":18,".":47]
 final class Fixture {
  let c=KINFXInputController(server:nil,delegate:nil,client:nil)!
  let t=QAClient(frame:NSRect(x:0,y:0,width:800,height:200))
  var sid:UInt {Mirror(reflecting:c).children.first{$0.label=="session"}!.value as! UInt}
- @discardableResult func type(_ text:String)->Bool {var all=true;for ch in text {let accepted=c.inputText(String(ch),key:codes[ch]!,modifiers:0,client:t);all = accepted && all};return all}
- func key(_ code:Int,_ text:String="",_ flags:NSEvent.ModifierFlags=[]){_ = c.inputText(text,key:code,modifiers:Int(flags.rawValue),client:t)}
+ @discardableResult func type(_ text:String)->Bool {var all=true;for ch in text {let accepted=sendKey(c,t,codes[ch]!,String(ch));all = accepted && all};return all}
+ func key(_ code:Int,_ text:String="",_ flags:NSEvent.ModifierFlags=[]){_ = sendKey(c,t,code,text,flags)}
  deinit {c.commitComposition(t)}
 }
 func children(_ v:NSView)->[NSView]{[v]+v.subviews.flatMap(children)}

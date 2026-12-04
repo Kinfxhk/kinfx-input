@@ -310,28 +310,45 @@ local function handle_pick(env, ctx, repr)
   end
   seg.selected_index = index
   ctx:confirm_current_selection()
+  env.assoc_navigated = false
   open_assoc(env, ctx, cand.text)
   return kAccepted
 end
 
-local function handle_assoc(env, ctx, repr)
-  local seg = ctx.composition:back()
-  local ps = page_size_of(env)
+local function pick_assoc(ctx, seg, index)
+  local cand = seg:get_candidate_at(index)
+  if cand and cand.text then
+    seg.selected_index = index
+    ctx:confirm_current_selection()
+  end
+  close_assoc(ctx)
+  return kAccepted
+end
 
-  -- Shift+digit picks the suffix.
-  -- Weasel may send the shifted keysym with or without the Shift modifier.
+local function shift_slot(key, repr)
   local base = repr:match("^Shift%+(%a+)$") or repr
   local d = base and SHIFT_DIGIT[base] or nil
   if d then
+    return d
+  end
+  -- Shift+9 as keycode 9 / KP_9 (paren_pick). parenleft is already in SHIFT_DIGIT.
+  if key:shift() and (key.keycode == 0x39 or key.keycode == 0xffb9 or key.keycode == 0x28) then
+    return 9
+  end
+  return nil
+end
+
+local function handle_assoc(env, ctx, key, repr)
+  local seg = ctx.composition:back()
+  local ps = page_size_of(env)
+
+  -- Shift+digit picks the suffix, including slot 9 when paren_pick lets Shift+9
+  -- through (english_mix otherwise types （). Weasel may send the shifted
+  -- keysym with or without the Shift modifier.
+  local d = shift_slot(key, repr)
+  if d then
     local start = page_start_of(seg, ps)
-    local index = start + d - 1
-    local cand = seg:get_candidate_at(index)
-    if cand and cand.text then
-      seg.selected_index = index
-      ctx:confirm_current_selection()
-    end
-    close_assoc(ctx)
-    return kAccepted
+    return pick_assoc(ctx, seg, start + d - 1)
   end
 
   -- Plain digit (main row or keypad) types the digit and closes.
@@ -346,12 +363,28 @@ local function handle_assoc(env, ctx, repr)
   -- it too (english_mix, before ascii_composer); a Shift press alone must not,
   -- or Shift+digit could never pick.
   if repr == "Escape" or repr == "BackSpace" then
+    env.assoc_navigated = false
     close_assoc(ctx)
     return kAccepted
   end
-  -- Enter closes and still reaches the app as a newline (kinfx-input real keys:
-  -- vd1 Return iPhone must give two lines).
+  -- Track explicit navigation inside association list so Return confirms
+  -- whichever candidate the user navigated to (including slot 0 on any page).
+  if repr == "Up" or repr == "Down" or repr == "Left" or repr == "Right"
+      or repr == "Page_Up" or repr == "Page_Down" or repr == "equal" or repr == "minus" then
+    env.assoc_navigated = true
+    return kNoop
+  end
+  -- Enter closes and still reaches the app as a newline when the highlight
+  -- has not moved (vd1 Return). After Up/Down (or Left/Right/Page navigation)
+  -- the highlighted suffix is selected, including slot 0 and the 9th candidate.
   if repr == "Return" or repr == "KP_Enter" then
+    local start = page_start_of(seg, ps)
+    local idx = seg.selected_index or start
+    local moved = env.assoc_navigated or idx ~= start
+    env.assoc_navigated = false
+    if moved and idx >= 0 then
+      return pick_assoc(ctx, seg, idx)
+    end
     close_assoc(ctx)
     return kNoop
   end
@@ -391,7 +424,7 @@ local function processor_func(key, env)
   end
   if assoc_active(ctx) then
     ctx:set_property("kinfx_assoc_rearm", "") -- front ends without the post-pick clear
-    return handle_assoc(env, ctx, repr)
+    return handle_assoc(env, ctx, key, repr)
   end
   if (ctx:get_property("kinfx_assoc_code") or "") ~= "" then
     ctx:set_property("kinfx_assoc_code", "") -- stale arm: never reopen later

@@ -18,9 +18,9 @@ if mode == "--start" || mode == "--all" {
             "ShiftSpace never starts English commit preedit=\(preedit) mods=\(mods.rawValue)")
     }
   }
-  check(ShiftEnglish.shouldCommit(preedit: "of", mods: .shift, chars: "A"), "Shift+letter retains existing short-code gesture")
+  check(!ShiftEnglish.shouldCommit(preedit: "of", mods: .shift, chars: "A"), "Shift+letter is not intercepted; flagsChanged owns the tap")
   for symbol in ["!", "$", "1", ";"] {
-    check(ShiftEnglish.shouldCommit(preedit: "of", mods: .shift, chars: symbol), "non-space printable \(symbol) is not narrowed")
+    check(!ShiftEnglish.shouldCommit(preedit: "of", mods: .shift, chars: symbol), "non-space printable \(symbol) is not intercepted")
   }
   for mods: RimeKeys.Mods in [[], .control, .command, [.shift, .control], [.shift, .option], [.shift, .command]] {
     check(!ShiftEnglish.shouldCommit(preedit: "of", mods: mods, chars: " "), "Space/chords do not start English mods=\(mods.rawValue)")
@@ -37,7 +37,7 @@ if mode == "--continuing" || mode == "--all" {
     }
   }
   for text in ["A", "a", "!", "1", ";"] {
-    check(ShiftEnglish.shouldTypeDirectly(chars: text, mods: .shift, continuing: true), "existing shifted literal \(text) retained")
+    check(!ShiftEnglish.shouldTypeDirectly(chars: text, mods: .shift, continuing: true), "shifted literal \(text) is not inserted by the shell")
     check(!ShiftEnglish.shouldTypeDirectly(chars: text, mods: .shift, continuing: false), "idle shifted \(text) still reaches engine")
   }
   check(!ShiftEnglish.shouldTypeDirectly(chars: " ", mods: [], continuing: true), "ordinary Space remains engine-routed")
@@ -48,14 +48,14 @@ if mode == "--wiring" || mode == "--all" {
   guard args.count > 2 else { fatalError("--wiring/--all requires repository root") }
   let root = args[2]
   let source = try String(contentsOfFile: root + "/mac/Sources/App/InputController.swift", encoding: .utf8)
-  // Verify the real controller terminates stale Shift state before its early return.
-  // This is a source-wiring assertion, NOT an IMK/OS-event integration claim.
-  let reset = source.range(of: "if !mods.contains(.shift) || k == 0x20 { shiftRun = false }")
-  let direct = source.range(of: "if ShiftEnglish.shouldTypeDirectly(")
-  check(reset != nil && direct != nil && reset!.lowerBound < direct!.lowerBound,
-        "actual controller ends shiftRun on width command before direct-insert branch")
+  // Source-wiring assertion, NOT an IMK/OS-event integration claim.
+  check(!source.contains("func inputText("), "Approach 3 does not implement inputText")
+  check(!source.contains("ShiftEnglish.shouldCommit") && !source.contains("ShiftEnglish.shouldTypeDirectly"),
+        "controller does not intercept Shift+key")
+  check(source.contains("ShiftEnglish.leftShift"), "controller forwards native Left Shift")
+  check(source.contains("event.charactersIgnoringModifiers"), "keyDown passes bare characters separately")
   check(source.contains("let handled = engine.key(session, k, m)"), "actual controller retains original engine key/mask fallthrough")
-  check(source.contains("RimeKeys.keyDown(keyCode: keyCode, chars: chars, bare: bare, mods: mods)"), "both IMK entry points retain production key mapping")
+  check(source.contains("RimeKeys.keyDown(keyCode: keyCode, chars: chars, bare: bare, mods: mods)"), "handle retains production key mapping")
 }
 
 print("SHIFTSPACE checks=\(checks) failures=\(failures) mode=\(mode)")

@@ -1,23 +1,28 @@
 import Cocoa
 import InputMethodKit
 final class QuietPanel {
- func hide(owner:ObjectIdentifier){}
- func show(_ v:RimeView,below:NSRect,vertical:Bool,owner:ObjectIdentifier,refreshCaret:@escaping ()->NSRect?){}
+ func hide(owner:ObjectIdentifier? = nil){}
+ func show(_ v:RimeView,below:NSRect,vertical:Bool,owner:ObjectIdentifier,refreshCaret:(()->NSRect?)?=nil,onSelect:((Int)->Void)?=nil,onPage:((Bool)->Void)?=nil){}
+ func owns(_ owner:ObjectIdentifier)->Bool {false}
 }
 final class AppDelegate:NSObject,NSApplicationDelegate {static var engine:Engine!;static let panel=QuietPanel();@objc func showSettings(){}}
 let app=NSApplication.shared;app.setActivationPolicy(.prohibited)
 let root=CommandLine.arguments[1];AppDelegate.engine=Engine(sharedDir:root+"/data",userDir:root+"/controller-user")
 let e=AppDelegate.engine!;try e.start();var failures=0
 func check(_ ok:Bool,_ name:String,_ detail:[String:Any]=[:]) {var r=detail;r["case"]=name;r["pass"]=ok;print(String(data:try! JSONSerialization.data(withJSONObject:r,options:[.sortedKeys]),encoding:.utf8)!);if !ok{failures += 1}}
+func sendKey(_ c:KINFXInputController,_ client:Any,_ code:Int,_ text:String,_ flags:NSEvent.ModifierFlags=[])->Bool {
+ let ev=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:0,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:UInt16(code))!
+ return c.handle(ev,client:client)
+}
 let codes:[Character:Int]=["v":9,"d":2,"a":0,"s":1,"x":7,"z":6,"e":14,"b":11,"h":4,"l":37,"o":31,"1":18,"2":19,".":47," ":49]
 final class Fixture {
  let c=KINFXInputController(server:nil,delegate:nil,client:nil)!
  let t=QAClient(frame:NSRect(x:0,y:0,width:800,height:200))
  var sid:UInt {Mirror(reflecting:c).children.first{$0.label=="session"}!.value as! UInt}
- func half(){if sid==0 {_ = c.inputText("",key:53,modifiers:0,client:t)};kx_set_option(e.nativeSession(sid),"full_shape",0)}
+ func half(){if sid==0 {_ = sendKey(c,t,53,"")};kx_set_option(e.nativeSession(sid),"full_shape",0)}
  var shadow:String {Mirror(reflecting:c).children.first{$0.label=="pendingLetters"}!.value as! String}
- func type(_ text:String){for ch in text {_ = c.inputText(String(ch),key:codes[ch]!,modifiers:0,client:t)}}
- func key(_ code:Int,_ text:String="",_ flags:NSEvent.ModifierFlags=[]){_ = c.inputText(text,key:code,modifiers:Int(flags.rawValue),client:t)}
+ func type(_ text:String){for ch in text {_ = sendKey(c,t,codes[ch]!,String(ch))}}
+ func key(_ code:Int,_ text:String="",_ flags:NSEvent.ModifierFlags=[]){_ = sendKey(c,t,code,text,flags)}
  deinit {c.commitComposition(t)}
 }
 func children(_ v:NSView)->[NSView]{[v]+v.subviews.flatMap(children)}
@@ -68,10 +73,10 @@ do {
  check(handles.allSatisfy{!e.alive($0)},"three-owner-failure-no-live-replacements")
  // No dictionary is claimed, and neither existing nor new controllers can
  // enqueue stale commits. QA models the app's ordinary unhandled-key fallback.
- let handled=a.c.inputText("2",key:19,modifiers:0,client:a.t)
+ let handled=sendKey(a.c,a.t,19,"2")
  if !handled {a.t.insertText("2",replacementRange:NSRange(location:NSNotFound,length:0))}
  check(!handled && a.t.string=="hello2" && a.sid==handles[0] && a.shadow.isEmpty,"failed-owner-literal-fallback-keeps-handle",["text":a.t.string,"handled":handled,"status":status()])
- let fresh=Fixture();let accepted=fresh.c.inputText("v",key:9,modifiers:0,client:fresh.t)
+ let fresh=Fixture();let accepted=sendKey(fresh.c,fresh.t,9,"v")
  if !accepted {fresh.t.insertText("v",replacementRange:NSRange(location:NSNotFound,length:0))}
  check(!accepted && fresh.t.string=="v" && fresh.sid==0 && status().contains("失敗"),"new-controller-during-failure-no-dictionary-claim",["text":fresh.t.string,"status":status()])
  check(e.newSession()==0,"failed-state-newSession-refused")
@@ -118,8 +123,8 @@ do {
   try breakSchema();change("page_size",1)
   check(!e.alive(f.sid),"modifier-shortcut-rebuild-failure-latched")
   // The host app inserts nothing for a shortcut: model only the unhandled keys.
-  let ctrl=f.c.inputText("c",key:8,modifiers:Int(NSEvent.ModifierFlags.control.rawValue),client:f.t)
-  let cmd=f.c.inputText("c",key:8,modifiers:Int(NSEvent.ModifierFlags.command.rawValue),client:f.t)
+  let ctrl=sendKey(f.c,f.t,8,"c",.control)
+  let cmd=sendKey(f.c,f.t,8,"c",.command)
   check(!ctrl && !cmd && f.t.string=="hello" && f.sid != 0,"modifier-shortcut-unhandled-no-literal-insert",["ctrl":ctrl,"cmd":cmd,"text":f.t.string])
   f.c.commitComposition(f.t)
   try restoreSchema();change("page_size",0)

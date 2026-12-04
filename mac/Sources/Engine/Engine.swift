@@ -270,6 +270,12 @@ final class Engine {
     // Clear notifiers can commit a held prefix; only takeCommit proves its queue drained.
     undrained.insert(s); kx_clear(native(s)); reloadWhenIdle()
   }
+  @discardableResult
+  func selectCandidate(_ s: UInt, _ index: Int) -> Bool {
+    guard alive(s), index >= 0, index <= Int(Int32.max) else { return false }
+    undrained.insert(s)
+    return kx_select_candidate_on_current_page(native(s), Int32(index)) != 0
+  }
   func key(_ s: UInt, _ code: Int32, _ mask: Int32) -> Bool {
     guard alive(s) else { return false }
     undrained.insert(s)

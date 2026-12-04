@@ -39,7 +39,7 @@ panel.hide()
 if let window = show(ordinary, vertical: true) {
   check(window.level == .popUpMenu, "uses popup level, not global shielding")
   check(!window.canBecomeKey && !window.canBecomeMain, "panel cannot take keyboard focus")
-  check(window.ignoresMouseEvents, "keyboard-only panel passes unrelated mouse clicks through")
+  check(!window.ignoresMouseEvents, "panel accepts candidate and page clicks without activating")
   NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
   check(!window.isVisible, "app activation dismisses panel even without IMK deactivation")
 } else { check(false, "lifecycle fixture visible") }
@@ -217,6 +217,42 @@ if let window = app.windows.first(where: { $0.isVisible }) {
   panel.show(movingView, below: .zero, vertical: true, owner: ObjectIdentifier(ownerB))
   check(!window.isVisible, "invalid current-owner show hides its stale panel")
 } else { check(false, "invalid current-owner fixture visible") }
+panel.hide()
+var paged = RimeView()
+paged.candidates = ordinary.map { ($0, "") }
+paged.pageNo = 1
+paged.isLastPage = false
+paged.highlighted = 0
+panel.show(paged, below: caret, vertical: true)
+if let window = app.windows.first(where: { $0.isVisible }) {
+  let labels = window.contentView!.subviews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+  check(labels.contains("第 2 頁"), "multi-page footer shows the page number")
+  check(labels.contains("◀") && labels.contains("▶"), "multi-page footer shows page buttons")
+  check(window.styleMask.contains(.nonactivatingPanel), "page footer stays on a nonactivating panel")
+} else { check(false, "paged footer visible") }
+var firstPage = paged
+firstPage.pageNo = 0
+firstPage.isLastPage = false
+panel.show(firstPage, below: caret, vertical: true)
+if let window = app.windows.first(where: { $0.isVisible }) {
+  let arrows = window.contentView!.subviews.compactMap { $0 as? NSTextField }.filter { $0.stringValue == "◀" || $0.stringValue == "▶" }
+  check(arrows.first { $0.stringValue == "◀" }?.textColor == .tertiaryLabelColor, "previous page is dimmed on page 1")
+  check(arrows.first { $0.stringValue == "▶" }?.textColor == .labelColor, "next page stays active when more pages remain")
+} else { check(false, "first-page footer visible") }
+var lastPage = paged
+lastPage.pageNo = 2
+lastPage.isLastPage = true
+panel.show(lastPage, below: caret, vertical: true)
+if let window = app.windows.first(where: { $0.isVisible }) {
+  let arrows = window.contentView!.subviews.compactMap { $0 as? NSTextField }.filter { $0.stringValue == "◀" || $0.stringValue == "▶" }
+  check(arrows.first { $0.stringValue == "▶" }?.textColor == .tertiaryLabelColor, "next page is dimmed on the last page")
+  check(arrows.first { $0.stringValue == "◀" }?.textColor == .labelColor, "previous page stays active after page 1")
+} else { check(false, "last-page footer visible") }
+panel.show(movingView, below: caret, vertical: true)
+if let window = app.windows.first(where: { $0.isVisible }) {
+  let labels = window.contentView!.subviews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+  check(!labels.contains { $0.contains("頁") }, "single page hides the pagination footer")
+} else { check(false, "single-page fixture visible") }
 panel.hide()
 check(NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore, "frontmost PID unchanged")
 print("CANDIDATE_PANEL checks=\(checks) failures=\(failures)")
