@@ -103,12 +103,70 @@ static int KeySym(WPARAM vk, LPARAM lp) {
   return 0;
 }
 
+// Left Shift (VK_SHIFT scan 0x2a, or VK_LSHIFT). Right Shift is scan 0x36.
+static bool IsLeftShift(WPARAM vk, LPARAM lp) {
+  if (vk == VK_LSHIFT) return true;
+  return vk == VK_SHIFT && ((lp >> 16) & 0xff) == 0x2a;
+}
+
+// Bare Left Shift is armed, not sent, until release — the macOS LeftShiftTracker.
+// A tap (press 0xffe1 mask 0, then release with kRelease) is english_mix's commit.
+// Any other key disarms it. 0xffe1 is pressed only when a real shifted key is
+// forwarded to Rime; an unmapped key (KeySym()==0: F1–F12, Win, PrintScreen)
+// disarms and sends nothing, so Shift+F1 / Shift+Win never commits English.
+struct LeftShiftTracker {
+  enum Step { Idle, Arm, Tap, Release, Drop };
+  bool armed = false;
+  bool sent = false;
+  void reset() { armed = sent = false; }
+  // True when blur must send the owed Shift_L release (a key already used this Shift).
+  bool cancel() {
+    bool owed = sent;
+    armed = sent = false;
+    return owed;
+  }
+  void disarmTap() { armed = false; }  // mouse / chord: drop a pending tap, keep an owed release
+  Step flags(bool down, bool bare, bool chordCompleted) {
+    if (chordCompleted) {
+      bool owed = sent;
+      armed = sent = false;
+      return owed ? Release : Drop;
+    }
+    if (down && bare) {
+      if (sent) return Idle;  // auto-repeat after a forwarded key: the release is still owed
+      armed = true;
+      sent = false;
+      return Arm;
+    }
+    if (!down && armed && bare) {
+      armed = sent = false;
+      return Tap;
+    }
+    if (!down && sent) {
+      armed = sent = false;
+      return Release;
+    }
+    armed = false;
+    return Drop;
+  }
+  // True when the caller must send Shift_L press (0xffe1, mask 0) before this key.
+  // plain=false disarms without sending (unmapped, shortcut, other modifier).
+  bool consumeKey(bool plain) {
+    bool send = armed && plain;
+    if (send) sent = true;
+    armed = false;
+    return send;
+  }
+};
+
 // ---------- candidate window ----------
 class CandWin {
  public:
   void Show(const std::vector<std::wstring> &items, POINT at, int lineAbove, bool vertical, int pageSize,
-            std::function<void(int)> pick = {}) {
-    pick_ = std::move(pick); pressed_ = -1;
+            std::function<void(int)> pick = {}, int pageNo = 0, bool isLast = true, int highlighted = -1,
+            std::function<void(bool)> page = {}) {
+    pick_ = std::move(pick); page_ = std::move(page); pressed_ = -1;
+    pageNo_ = pageNo; isLast_ = isLast; highlighted_ = highlighted;
     if (!hwnd_) Create();
     hintOn_ = false;  // a real candidate list takes the window back from the mode hint
     KillTimer(hwnd_, 1);  // ... and the hint's 400 ms timer must not hide the list later
@@ -134,6 +192,22 @@ class CandWin {
         lineH_ = sz.cy + S(8);
         widths.push_back((int)sz.cx);
       }
+      // Pager: ◀  第 N 頁  ▶ under the cells whenever this is not the only page.
+      // Measured here so FitCandidates reserves the bar and a width that holds it.
+      const bool showPager = (pageNo_ > 0 || !isLast_) && !items_.empty();
+      footerH_ = showPager ? lineH_ + S(8) : 0;
+      pagerMin_ = 0;
+      labelW_ = 0;
+      arrowW_ = showPager ? S(28) : 0;
+      if (showPager) {
+        pageLabel_ = L"第 " + std::to_wstring(pageNo_ < 0 ? 1 : pageNo_ + 1) + L" 頁";
+        SIZE ls = {};
+        GetTextExtentPoint32W(dc, pageLabel_.c_str(), (int)pageLabel_.size(), &ls);
+        labelW_ = (int)ls.cx;
+        pagerMin_ = arrowW_ + S(8) + labelW_ + S(8) + arrowW_ + S(16);
+      } else {
+        pageLabel_.clear();
+      }
       SelectObject(dc, old);
       ReleaseDC(hwnd_, dc);
     }
@@ -142,7 +216,7 @@ class CandWin {
     RECT wr0, cr0;
     GetWindowRect(hwnd_, &wr0); GetClientRect(hwnd_, &cr0);
     const int inset = max(0, (int)((wr0.right - wr0.left) - cr0.right) / 2);  // WS_BORDER per side
-    const kx::CandGeom geom{lineH_, S(14), S(6), S(20), 2, inset};
+    const kx::CandGeom geom{lineH_, S(14), S(6), S(20), 2, inset, footerH_, pagerMin_};
     cells_ = kx::LayoutCells(widths, lineH_, vertical_, 1 << 30, 1 << 30, geom.padX, geom.padY, geom.gapX, &ww, &wh);
     ww += 2 * inset; wh += 2 * inset;
     MONITORINFO mi = {sizeof mi};
@@ -191,6 +265,7 @@ class CandWin {
       }
     }
     SetWindowPos(hwnd_, HWND_TOPMOST, at.x, at.y, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (page_) ArmWheel(); else DisarmWheel();
     // Some hosts (WebView2 panels such as Raycast's search, browser popups) hide their window
     // without a TSF focus change, so OnSetFocus(FALSE) never arrives and this topmost list stays
     // on screen over other apps (reported 2026-10-27). While the list is visible, watch the
@@ -202,7 +277,9 @@ class CandWin {
   }
   void Hide(bool force = false) {
     if (!hwnd_ || (hintOn_ && !force)) return;  // focus loss also cancels a mode hint
-    pick_ = {}; pressed_ = -1;
+    pick_ = {}; page_ = {}; pressed_ = -1;
+    footerH_ = 0;
+    DisarmWheel();
     if (force) { hintOn_ = false; KillTimer(hwnd_, 1); items_.clear(); }
     KillTimer(hwnd_, 2);
     stickyHow_ = -1;
@@ -217,7 +294,8 @@ class CandWin {
     if (hwnd_) SetTimer(hwnd_, 1, 400, nullptr);
   }
   void Destroy() {
-    pick_ = {}; pressed_ = -1;
+    pick_ = {}; page_ = {}; pressed_ = -1;
+    DisarmWheel();
     if (hwnd_) { KillTimer(hwnd_, 1); KillTimer(hwnd_, 2); DestroyWindow(hwnd_); }
     hwnd_ = nullptr;
     if (font_) DeleteObject(font_); font_ = nullptr;
@@ -232,6 +310,15 @@ class CandWin {
       // Hidden cells are empty; a cell cut by the window edge only counts where it is visible.
       if (!kx::IsEmpty(c) && pt.x >= c.left && pt.x < c.right && pt.x < rc.right && pt.y >= c.top && pt.y < c.bottom && pt.y < rc.bottom)
         return (int)i;
+    }
+    // Footer arrows are not candidates. A code >= 0 keeps NCHITTEST as HTCLIENT so the
+    // click does not fall through; Pick is not called for these (see WM_LBUTTONUP).
+    if (footerH_ > 0 && page_) {
+      RECT prev, next, label;
+      if (FooterRects(rc, &prev, &next, &label)) {
+        if (pt.x >= prev.left && pt.x < prev.right && pt.y >= prev.top && pt.y < prev.bottom) return kPagePrev;
+        if (pt.x >= next.left && pt.x < next.right && pt.y >= next.top && pt.y < next.bottom) return kPageNext;
+      }
     }
     return -1;
   }
@@ -264,9 +351,21 @@ class CandWin {
       POINT pt; GetCursorPos(&pt);
       if (self) {
         int item = self->HitItem(pt), pressed = self->pressed_; self->pressed_ = -1;
+        if (item == kPagePrev || item == kPageNext) {
+          auto page = self->page_;
+          bool down = item == kPageNext;
+          bool enabled = down ? !self->isLast_ : self->pageNo_ > 0;
+          if (item == pressed && enabled && page) page(down);
+          return 0;
+        }
         auto pick = self->pick_;  // callback may replace/destroy the window; no self access afterwards
         if (item >= 0 && item == pressed && pick) pick(item);
       }
+      return 0;
+    }
+    if (m == WM_MOUSEWHEEL && self && self->page_ && self->footerH_ > 0) {
+      int delta = (short)HIWORD(w);
+      if (delta) self->PageByWheel(delta < 0);
       return 0;
     }
     if (m == WM_TIMER) {
@@ -286,6 +385,7 @@ class CandWin {
         if (lost) {
           KillTimer(h, 2);
           self->hintOn_ = false;
+          self->DisarmWheel();
           ShowWindow(h, SW_HIDE);
           Trace("cand hidden: app lost foreground");
         }
@@ -306,8 +406,26 @@ class CandWin {
       SetTextColor(dc, RGB(0xee, 0xe6, 0xdc));
       HGDIOBJ old = SelectObject(dc, self->font_);
       for (size_t i = 0; i < self->items_.size() && i < self->cells_.size(); ++i)
-        if (!kx::IsEmpty(self->cells_[i]))  // hidden: does not fit even after re-flow
-          TextOutW(dc, self->cells_[i].left, self->cells_[i].top, self->items_[i].c_str(), (int)self->items_[i].size());
+        if (!kx::IsEmpty(self->cells_[i])) {  // hidden: does not fit even after re-flow
+          const kx::Rect &cell = self->cells_[i];
+          if ((int)i == self->highlighted_) {
+            // Crisp selection bar: light fill, dark text, so Up/Down is obvious on the dark panel.
+            RECT hr;
+            hr.top = cell.top + self->S(1);
+            hr.bottom = cell.bottom - self->S(1);
+            if (self->vertical_) { hr.left = self->S(4); hr.right = rc.right - self->S(4); }
+            else { hr.left = cell.left; hr.right = cell.right; }
+            if (hr.right < hr.left) hr.right = hr.left;
+            HBRUSH hi = CreateSolidBrush(RGB(0xf3, 0xe2, 0xc8));
+            FillRect(dc, &hr, hi);
+            DeleteObject(hi);
+            SetTextColor(dc, RGB(0x1f, 0x16, 0x12));
+          } else {
+            SetTextColor(dc, RGB(0xee, 0xe6, 0xdc));
+          }
+          TextOutW(dc, cell.left, cell.top, self->items_[i].c_str(), (int)self->items_[i].size());
+        }
+      if (self->footerH_ > 0) self->PaintFooter(dc, rc);
       SelectObject(dc, old);
       EndPaint(h, &ps);
       return 0;
@@ -328,8 +446,93 @@ class CandWin {
   int stickyHow_ = -1;  // last side (0 below / 1 above / 2 right) while the panel stayed visible; cleared in Hide()
   int stickyTop_ = 0, stickyBottom_ = 0;  // caret line that side was chosen for
   static const int kFontPx = 24;  // px at 96 DPI (0.1.3: a fixed 18 px, never DPI-scaled)
+  static const int kPagePrev = 1000, kPageNext = 1001;  // HitItem codes; not candidate indexes
   int S(int px) const { return MulDiv(px, dpi_ ? dpi_ : 96, 96); }
+  // Shared by paint and hit-test. Arrows are a fixed hit target; the label is centered between them.
+  bool FooterRects(const RECT &rc, RECT *prev, RECT *next, RECT *label) const {
+    if (footerH_ <= 0 || arrowW_ <= 0) return false;
+    const int clientW = rc.right - rc.left, clientH = rc.bottom - rc.top;
+    if (clientW <= 0 || clientH < footerH_) return false;
+    const int group = arrowW_ + S(8) + labelW_ + S(8) + arrowW_;
+    int x = max(S(4), (clientW - group) / 2);
+    const int y = clientH - footerH_ + S(4);
+    const int h = max(1, footerH_ - S(6));
+    *prev = RECT{x, y, x + arrowW_, y + h};
+    x += arrowW_ + S(8);
+    *label = RECT{x, y, x + labelW_, y + h};
+    x += labelW_ + S(8);
+    *next = RECT{x, y, x + arrowW_, y + h};
+    return true;
+  }
+  void PaintFooter(HDC dc, const RECT &rc) const {
+    RECT prev, next, label;
+    if (!FooterRects(rc, &prev, &next, &label)) return;
+    const int yLine = rc.bottom - footerH_;
+    RECT line{S(8), yLine, rc.right - S(8), yLine + 1};
+    if (line.right > line.left) {
+      HBRUSH hair = CreateSolidBrush(RGB(0x5a, 0x52, 0x4c));
+      FillRect(dc, &line, hair);
+      DeleteObject(hair);
+    }
+    auto arrow = [&](const RECT &r, const wchar_t *glyph, bool on) {
+      SetTextColor(dc, on ? RGB(0xee, 0xe6, 0xdc) : RGB(0x6a, 0x62, 0x5c));
+      DrawTextW(dc, glyph, -1, const_cast<RECT *>(&r), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    };
+    arrow(prev, L"◀", pageNo_ > 0);
+    arrow(next, L"▶", !isLast_);
+    SetTextColor(dc, RGB(0xb0, 0xa8, 0xa0));
+    DrawTextW(dc, pageLabel_.c_str(), (int)pageLabel_.size(), &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  }
+  void PageByWheel(bool down) {
+    if (paging_ || !page_) return;
+    if (down ? isLast_ : pageNo_ <= 0) return;
+    auto page = page_;
+    paging_ = true;
+    page(down);
+    paging_ = false;
+  }
+  // A NOACTIVATE popup does not get WM_MOUSEWHEEL (that goes to the focus window).
+  // A thread hook, only while this list is up, pages when the cursor is over it and
+  // leaves every other wheel event alone. Not a machine-wide hook.
+  void ArmWheel() {
+    if (wheelHook_ && wheelSelf_ == this) return;
+    DisarmWheel();
+    wheelSelf_ = this;
+    wheelHook_ = SetWindowsHookExW(WH_MOUSE, WheelProc, g_hinst, GetCurrentThreadId());
+    if (!wheelHook_) wheelSelf_ = nullptr;
+  }
+  void DisarmWheel() {
+    if (wheelSelf_ == this) wheelSelf_ = nullptr;
+    if (!wheelHook_ || wheelSelf_) return;  // another panel still owns the hook
+    HHOOK h = wheelHook_;
+    wheelHook_ = nullptr;
+    UnhookWindowsHookEx(h);
+  }
+  static LRESULT CALLBACK WheelProc(int code, WPARAM w, LPARAM l) {
+    if (code >= 0 && l && w == WM_MOUSEWHEEL && wheelSelf_ && wheelSelf_->page_ && wheelSelf_->footerH_ > 0 &&
+        wheelSelf_->hwnd_ && IsWindowVisible(wheelSelf_->hwnd_)) {
+      auto *ex = (MOUSEHOOKSTRUCTEX *)l;
+      if (WindowFromPoint(ex->pt) == wheelSelf_->hwnd_) {
+        int delta = (short)HIWORD(ex->mouseData);
+        if (delta) wheelSelf_->PageByWheel(delta < 0);
+        return 1;  // the list ate it; the app must not also scroll
+      }
+    }
+    return CallNextHookEx(wheelHook_, code, w, l);
+  }
+  std::function<void(bool)> page_;
+  std::wstring pageLabel_;
+  int pageNo_ = 0;
+  int highlighted_ = -1;
+  int footerH_ = 0, arrowW_ = 0, labelW_ = 0, pagerMin_ = 0;
+  bool isLast_ = true;
+  bool paging_ = false;
+  static HHOOK wheelHook_;
+  static CandWin *wheelSelf_;
 };
+
+HHOOK CandWin::wheelHook_ = nullptr;
+CandWin *CandWin::wheelSelf_ = nullptr;
 
 // ---------- edit session helper ----------
 class EditSession : public ITfEditSession {
@@ -544,6 +747,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = false;
     pendW_ = 0;
     chord_ = KxChord();
+    leftShift_.reset();
     last_ = POINT{-1, -1}; lastH_ = 0;
     cand_.Hide(true);
   }
@@ -557,6 +761,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     shownPre_.clear();
     std::wstring commit;
     if (sess_) {
+      if (leftShift_.cancel()) kx_key(sess_, 0xffe1, kRelease);  // owed Shift_L, not a tap
       kx_key(sess_, 0xffe0, 0);  // existing F35 blur policy, not a new candidate/space policy
       char *raw = kx_take_commit(sess_);
       commit = raw ? kx::Wide(raw) : L"";
@@ -683,6 +888,12 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     }
     newline_ = false;  // only the key that set it (test + real call of one Return) may use it
     int sym = KeySym(w, l), mask = Mask();
+    const bool leftShift = IsLeftShift(w, l);
+    // Unmapped keys (F1–F12, Win, PrintScreen: KeySym()==0) and other modifiers disarm a
+    // pending Left Shift tap without sending 0xffe1. Idle Tab is not a shifted key either;
+    // the one-line return below must stay so the host still gets focus navigation.
+    if (!up && !leftShift && (sym == 0 || sym >= 0xffe1)) leftShift_.consumeKey(false);
+    if (!up && !leftShift && sym == 0xff09 && !comp_) leftShift_.consumeKey(false);
     // Tab is the shared "expand" key (Linux/macOS behave the same): with an open composition it
     // goes to Rime, where win_quick toggles the multi-column list and the text stays in preedit
     // in the same field. With nothing composing Rime does not eat it, so the host still gets its
@@ -701,11 +912,43 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     // Ctrl+Space is the Chinese/English switch: key_binder owns it, the shell only passes the key.
     bool toggle = sym == 0x20 && (mask & kControl) && !(mask & kAlt);
     bool eaten = false;
+    const bool bare = !(mask & (kControl | kAlt));
+    if (leftShift) {
+      // Arm on press. A clean release is the tap (0xffe1 down + up). A chord, or Shift that
+      // was already used, never becomes a second tap. Do not fall through: the general path
+      // would send 0xffe1 immediately, which is the misfire this tracker exists to stop.
+      LeftShiftTracker::Step step = leftShift_.flags(!up, bare, chord);
+      bool sentShift = false;
+      if (step == LeftShiftTracker::Tap && Session()) {
+        kx_key(sess_, 0xffe1, 0);
+        eaten = kx_key(sess_, 0xffe1, kRelease) != 0;
+        sentShift = true;
+        Trace("left-shift tap");
+      } else if (step == LeftShiftTracker::Release && Session()) {
+        eaten = kx_key(sess_, 0xffe1, kRelease) != 0;
+        sentShift = true;
+        Trace("left-shift release");
+      } else if (step == LeftShiftTracker::Arm) {
+        eaten = true;
+        Trace("left-shift armed");
+      }
+      if (!chord) {
+        // Own the whole press, including auto-repeat and a disarmed release. The general
+        // path must not send 0xffe1 again. A completing chord falls through to the toggle.
+        if (!sentShift) eaten = true;
+        pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
+        return eaten;
+      }
+    }
     if (chord || (toggle && !up)) {
+      if (!up) leftShift_.consumeKey(false);  // a chord is not a shifted key
       eaten = ToggleAscii();
       switch_ = true;  // committed and hinted in Tail: this key never reaches OnKeyDown
       pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
     } else if (sym && (paste || !(mask & (kControl | kAlt))) && Session() && (!up || modKey)) {
+      // A still-armed Left Shift must be pressed into Rime before this key, so the later
+      // release is "used" and does not commit English. Unmapped keys never reach here.
+      if (!up && !leftShift && leftShift_.consumeKey(bare)) kx_key(sess_, 0xffe1, 0);
       int m = modKey ? mask & ~kShift : mask;  // Rime gets the Shift key itself, not Shift as a modifier
       // 全形/半形 is held user-wide: another app's Shift+Space, or this app's new session (the
       // schema resets full_shape), must not flip it back. Apply before the key, publish after.
@@ -724,6 +967,8 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       if (kx::NoteShape(sess_, sym == 0x20 && (m & kShift) && !up)) Trace("shape held");
       Trace("key sym=" + std::to_string(sym) + " m=" + std::to_string(m) + (up ? " up" : "") + " eaten=" + (eaten ? "1" : "0"));
       pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
+    } else if (!up && !leftShift) {
+      leftShift_.consumeKey(false);  // not forwarded (shortcut, no session): disarm, no 0xffe1
     }
     return eaten;
   }
@@ -939,8 +1184,15 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     HWND hwnd = GetFocus();
     int pageSize = 9;
     if (f.size() > 2) { char *end = nullptr; long v = strtol(f[2].c_str(), &end, 10); if (end != f[2].c_str() && v > 0) pageSize = (int)v; }
+    int pageNo = 0, highlighted = 0;
+    bool isLast = true;
+    if (f.size() > 3) { char *end = nullptr; long v = strtol(f[3].c_str(), &end, 10); if (end != f[3].c_str()) pageNo = (int)v; }
+    if (f.size() > 4) isLast = f[4] != "0";
+    if (f.size() > 5) { char *end = nullptr; long v = strtol(f[5].c_str(), &end, 10); if (end != f[5].c_str()) highlighted = (int)v; }
     cand_.Show(cands, at, lineH, it == kx::Current().end() || it->second != "horizontal", pageSize,
-               [this, context, generation, hwnd, ctx](int item) { PickCandidate(context.get(), generation, hwnd, ctx, item); });
+               [this, context, generation, hwnd, ctx](int item) { PickCandidate(context.get(), generation, hwnd, ctx, item); },
+               pageNo, isLast, highlighted,
+               [this, context, generation, hwnd, ctx](bool down) { PageCandidates(context.get(), generation, hwnd, ctx, down); });
   }
 
   void PickCandidate(ITfContext *c, unsigned long long generation, HWND hwnd, const std::string &menu, int item) {
@@ -951,7 +1203,22 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     char *raw = kx_context(sess_); std::string current = raw ? raw : ""; free(raw);
     if (menu != current) return;  // page, highlight and preedit must still be the displayed snapshot
     pending_ = false; chord_ = KxChord();
+    leftShift_.disarmTap();
     kx_select_candidate_on_current_page(sess_, item);  // explicit mouse selection, not Shift+9 punctuation policy
+    Update(c);
+  }
+
+  // Footer ◀ / ▶ and the wheel: same Page_Up / Page_Down the keyboard already sends.
+  void PageCandidates(ITfContext *c, unsigned long long generation, HWND hwnd, const std::string &menu, bool down) {
+    AddRef(); auto lifetime = Adopt(this);
+    if (!sess_ || generation != generation_ || GetFocus() != hwnd || !Same(c, focus_)) return;
+    EnsureContext(c);
+    if (generation != generation_ || GetFocus() != hwnd || !Same(c, focus_)) return;
+    char *raw = kx_context(sess_); std::string current = raw ? raw : ""; free(raw);
+    if (menu != current) return;
+    pending_ = false; chord_ = KxChord();
+    leftShift_.disarmTap();
+    kx_key(sess_, down ? 0xff56 : 0xff55, 0);
     Update(c);
   }
 
@@ -1129,6 +1396,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   LangBar *lb_ = nullptr;
   bool lbAscii_ = false;  // mode the language bar is showing
   KxChord chord_;
+  LeftShiftTracker leftShift_;
   bool hint_ = false;  // a mode switch is waiting to be shown after the next Update
   bool switch_ = false;  // a mode switch happened in the test path: Tail() commits it
   bool pending_ = false, pendUp_ = false, pendEaten_ = false, paste_ = false;

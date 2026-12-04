@@ -80,6 +80,12 @@ class KxEngine(IBus.Engine):
         self.dirty = False
         if not hit:
             return False
+        # A live composition must be confirmed first or ascii_composer keeps the
+        # next letters inline. Association-only (empty preedit) is not a
+        # composition. Matches macOS InputController.swift (0xff0d, then
+        # Control+space).
+        if ENGINE.view(self.sess)[0]:
+            ENGINE.key(self.sess, 0xff0d, 0)
         ENGINE.key(self.sess, IBus.KEY_space, int(IBus.ModifierType.CONTROL_MASK))
         self._update()
         return True
@@ -113,14 +119,21 @@ class KxEngine(IBus.Engine):
         text = ENGINE.commit(self.sess)
         if text:
             self.commit_text(IBus.Text.new_from_string(text))
-        pre, cur, page, cands = ENGINE.view(self.sess)
+        pre, cur, page, cands, page_no, is_last, highlighted = ENGINE.view(self.sess)
         # Focus out / reset: ibus (daemon, or the GTK client) commits a COMMIT-mode preedit into the
         # field being left; an engine commit_text there lands in the next field (one global engine).
-        # So the preedit is what blur keeps (vd -> \u597d); the code still shows as auxiliary text.
+        # So the preedit is what blur keeps (vd -> vd under blur_short letters); the code still
+        # shows as auxiliary text when it differs from that preedit.
         shown = ENGINE.blur_text(self.sess)
         if shown and shown != pre:
             cur = len(shown)
-        self.update_auxiliary_text(IBus.Text.new_from_string(pre), bool(shown) and shown != pre)
+        aux = pre if (shown and shown != pre and pre) else ""
+        # Multi-page Quick / association: same cue as the macOS panel (第 N 頁,
+        # 1-based). Append when the code is already in the auxiliary line.
+        if page_no > 0 or not is_last:
+            pager = "◀ 第 %d 頁 ▶" % (page_no + 1)
+            aux = (aux + "  " + pager) if aux else pager
+        self.update_auxiliary_text(IBus.Text.new_from_string(aux), bool(aux))
         self.update_preedit_text_with_mode(IBus.Text.new_from_string(shown or pre), cur, bool(shown or pre),
                                            IBus.PreeditFocusMode.COMMIT if shown else IBus.PreeditFocusMode.CLEAR)
         if not cands:
@@ -134,7 +147,12 @@ class KxEngine(IBus.Engine):
         for i, (c, comment) in enumerate(cands):
             t.append_candidate(IBus.Text.new_from_string(c + (" " + comment if comment else "")))
             t.set_label(i, IBus.Text.new_from_string("%d." % ((i + 1) % 10)))
-        t.set_cursor_visible(False)
+        # Up/Down move librime's highlighted index. A hidden cursor made that
+        # navigation invisible on the IBus lookup table.
+        if highlighted < 0 or highlighted >= len(cands):
+            highlighted = 0 if highlighted < 0 else len(cands) - 1
+        t.set_cursor_visible(True)
+        t.set_cursor_pos(highlighted)
         self.update_lookup_table(t, True)
 
     def do_focus_in(self):
@@ -184,11 +202,25 @@ class KxEngine(IBus.Engine):
             return
         if not ENGINE.alive(self.sess):
             return
-        _, _, _, cands = ENGINE.view(self.sess)
+        cands = ENGINE.view(self.sess)[3]
         if not 0 <= index < min(9, len(cands)):
             return
         ENGINE.select_candidate(self.sess, index)
         self._update()
+
+    def _page(self, keyval):
+        """Lookup-table page buttons: forward Page_Up/Page_Down and refresh."""
+        if self.secure or not ENGINE.alive(self.sess):
+            return False
+        ENGINE.key(self.sess, keyval, 0)
+        self._update()
+        return True
+
+    def do_page_up(self):
+        return self._page(0xff55)
+
+    def do_page_down(self):
+        return self._page(0xff56)
 
 
 def main():

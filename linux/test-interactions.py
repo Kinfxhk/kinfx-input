@@ -39,6 +39,8 @@ class CapturedEngine(shell.KxEngine):
         self.preedit = ("", False)
         self.auxiliary = ("", False)
         self.lookup_visible = False
+        self.lookup_cursor = None
+        self.lookup_cursor_visible = False
 
     def commit_text(self, text):
         self.commits.append(text.get_text())
@@ -57,6 +59,8 @@ class CapturedEngine(shell.KxEngine):
 
     def update_lookup_table(self, table, visible):
         self.lookup_visible = visible
+        self.lookup_cursor = table.get_cursor_pos()
+        self.lookup_cursor_visible = bool(table.is_cursor_visible())
 
     def hide_lookup_table(self):
         self.lookup_visible = False
@@ -218,8 +222,14 @@ class Interactions(unittest.TestCase):
                 self.key(modifier, IBus.ModifierType.RELEASE_MASK)
                 self.e.commits.clear()
                 handled = [self.key(ord(c)) for c in "vd1"]
-                self.assertEqual(any(handled), not ascii_mode)
-                self.assertEqual("".join(self.e.commits), "" if ascii_mode else "好")
+                if ascii_mode:
+                    # english_mix commits ASCII letters directly; the digit still
+                    # passes through (ascii_composer kRejected, app types it).
+                    self.assertEqual(handled, [True, True, False])
+                    self.assertEqual("".join(self.e.commits), "vd")
+                else:
+                    self.assertTrue(any(handled))
+                    self.assertEqual("".join(self.e.commits), "好")
                 self.e.do_reset()
         self.e.commits.clear()
         self.key(IBus.KEY_Control_L)
@@ -266,6 +276,103 @@ class Interactions(unittest.TestCase):
         self.assertTrue(self.e.auxiliary[1])
         self.e.do_focus_out()
         self.assertFalse(self.e.auxiliary[1])
+
+    def test_gg_space_pages_instead_of_committing(self):
+        # 2-letter names must not steal Space when the Quick code has another
+        # page. Leaving the menu open is the point: a shared context (test-ibus
+        # fogge 1) has to drop it or the next vector is typed into that menu.
+        self.type_text("gg ")
+        self.assertEqual(self.e.commits, [])
+        view = shell.ENGINE.view(self.e.sess)
+        self.assertEqual(len(view), 7)
+        self.assertTrue(view[3])
+        self.assertEqual(view[4], 1)
+        self.assertIn("◀ 第 2 頁 ▶", self.e.auxiliary[0])
+
+    def test_vd_blur_keeps_letters(self):
+        # english/blur_short: letters (schema default). A 2-letter code stays
+        # the letters, both as kinfx_blur and as the COMMIT-mode preedit.
+        self.type_text("vd")
+        self.assertEqual(shell.ENGINE.blur_text(self.e.sess), "vd")
+        self.assertEqual(self.e.preedit, ("vd", True))
+
+    def test_return_clears_slash_latin_tail_before_width_punctuation(self):
+        # A leading / is a command slash (kinfx_punct_tail=latin). full_shape
+        # punctuation must not run while that tail is still set, or ，/「/／
+        # stay half-width. Return is the newline reset that clears it.
+        self.type_text("/")
+        self.assertEqual("".join(self.e.commits), "/")
+        self.assertEqual(shell.ENGINE.property(self.e.sess, "kinfx_punct_tail"), "latin")
+        self.key(0xff0d)
+        self.assertEqual(shell.ENGINE.property(self.e.sess, "kinfx_punct_tail"), "")
+
+    def test_view_reports_page_highlight_and_panel_follows(self):
+        empty = shell.ENGINE.view(0)
+        self.assertEqual(empty, ("", 0, 0, [], 0, True, 0))
+        self.type_text("vd")
+        pre, cur, page, cands, page_no, is_last, highlighted = shell.ENGINE.view(self.e.sess)
+        self.assertTrue(pre)
+        self.assertIsInstance(cur, int)
+        self.assertIsInstance(page, int)
+        self.assertTrue(cands)
+        self.assertEqual(page_no, 0)
+        self.assertIs(is_last, False)
+        self.assertEqual(highlighted, 0)
+        self.assertTrue(self.e.lookup_cursor_visible)
+        self.assertEqual(self.e.lookup_cursor, 0)
+        self.assertIn("◀ 第 1 頁 ▶", self.e.auxiliary[0])
+        self.assertTrue(self.e.auxiliary[1])
+        # Existing index callers still see candidates at [3].
+        self.assertEqual(shell.ENGINE.view(self.e.sess)[3][0][0], cands[0][0])
+
+        self.key(IBus.KEY_Down)
+        view = shell.ENGINE.view(self.e.sess)
+        self.assertEqual(view[4], 0)
+        self.assertFalse(view[5])
+        self.assertEqual(view[6], 1)
+        self.assertEqual(self.e.lookup_cursor, 1)
+        self.assertTrue(self.e.lookup_cursor_visible)
+
+        self.assertTrue(self.e.do_page_down())
+        view = shell.ENGINE.view(self.e.sess)
+        self.assertEqual(view[4], 1)
+        self.assertGreaterEqual(view[6], 0)
+        self.assertLess(view[6], len(view[3]))
+        self.assertEqual(self.e.lookup_cursor, view[6])
+        self.assertIn("◀ 第 2 頁 ▶", self.e.auxiliary[0])
+
+        self.assertTrue(self.e.do_page_up())
+        view = shell.ENGINE.view(self.e.sess)
+        self.assertEqual(view[4], 0)
+        self.assertGreaterEqual(view[6], 0)
+        self.assertLess(view[6], len(view[3]))
+        self.assertEqual(self.e.lookup_cursor, view[6])
+        self.assertIn("◀ 第 1 頁 ▶", self.e.auxiliary[0])
+
+    def test_mode_chord_confirms_live_preedit_before_toggle(self):
+        self.type_text("vd")
+        self.assertNotEqual(shell.ENGINE.view(self.e.sess)[0], "")
+        self.e.commits.clear()
+        self.key(IBus.KEY_Control_L)
+        self.key(IBus.KEY_Shift_L)
+        self.key(IBus.KEY_Shift_L, IBus.ModifierType.RELEASE_MASK)
+        self.key(IBus.KEY_Control_L, IBus.ModifierType.RELEASE_MASK)
+        self.assertEqual("".join(self.e.commits), "好")
+        self.assertEqual(shell.ENGINE.view(self.e.sess)[0], "")
+        # Toggle landed: the next letter is committed ASCII, not spelled.
+        self.e.commits.clear()
+        self.assertTrue(self.key(ord("x")))
+        self.assertEqual("".join(self.e.commits), "x")
+
+    def test_mode_chord_does_not_confirm_empty_preedit(self):
+        self.type_text("vd1")
+        self.assertEqual(shell.ENGINE.view(self.e.sess)[0], "")
+        self.e.commits.clear()
+        self.key(IBus.KEY_Control_L)
+        self.key(IBus.KEY_Shift_L)
+        self.key(IBus.KEY_Shift_L, IBus.ModifierType.RELEASE_MASK)
+        self.key(IBus.KEY_Control_L, IBus.ModifierType.RELEASE_MASK)
+        self.assertEqual(self.e.commits, [])
 
     def test_secure_input_never_reaches_the_dictionary(self):
         self.e.emit("set-content-type", int(IBus.InputPurpose.PASSWORD), 0)
