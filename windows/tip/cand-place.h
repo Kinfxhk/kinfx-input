@@ -145,7 +145,9 @@ inline std::vector<Rect> LayoutCells(const std::vector<int> &widths, int lineH, 
 // and a full page must not flip above <-> right just because only the short one fits above. The
 // actual panel is then placed on that side via stickySide, and falls through to today's order when
 // it does not fit there.
-struct CandGeom { int lineH, padX, padY, gapX, gap, inset; };
+// footerH: pagination bar reserved under the cells (0 = no bar). minW: minimum client width
+// (0 = natural). Both default to 0 so a caller that does not page keeps today's geometry.
+struct CandGeom { int lineH, padX, padY, gapX, gap, inset, footerH = 0, minW = 0; };
 inline bool IsEmpty(const Rect &r) { return r.right <= r.left || r.bottom <= r.top; }
 inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect caret, const Rect &area,
                           const CandGeom &g, std::vector<Rect> *cells, int *visible, int *how, bool *vertOut,
@@ -157,12 +159,16 @@ inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect ca
   bool vert = vertical;
   *cells = LayoutCells(widths, g.lineH, vert, big, big, g.padX, g.padY, g.gapX, &W, &H);
   const int e = 2 * g.inset;  // LayoutCells sizes the client; the window adds the border
+  const int foot = g.footerH > 0 ? g.footerH : 0;  // pager sits under the cells, inside the window
+  if (g.minW > W) W = g.minW;
+  H += foot;
   // Side follows a full page, not the current item count. Horizontal stays one row, so its
-  // reference height is the natural height and behaviour is unchanged.
+  // reference height is the natural height and behaviour is unchanged. A pager adds to that
+  // reference too, or a full page that just fitted would cover the caret once the bar is drawn.
   int refH = H + e;
   if (vertical) {
     const int page = pageSize < 1 ? 1 : pageSize;
-    refH = 2 * g.padY + page * g.lineH + e;
+    refH = 2 * g.padY + page * g.lineH + e + foot;
   }
   int refHow = -1;
   PlaceCandidate(caret, W + e, refH, area, g.gap, preferAbove, &refHow);
@@ -173,8 +179,8 @@ inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect ca
   const bool tallMisfit = vertical && n > 1 && caret.top - g.gap - (H + e) < area.top &&
                           caret.bottom + g.gap + (H + e) > area.bottom;
   if (tallMisfit || placed.Width() < W + e || placed.Height() < H + e) {
-    const int belowRoom = area.bottom - (caret.bottom + g.gap) - e;  // client room per side
-    const int aboveRoom = (caret.top - g.gap) - area.top - e;
+    const int belowRoom = area.bottom - (caret.bottom + g.gap) - e - foot;  // client room for cells
+    const int aboveRoom = (caret.top - g.gap) - area.top - e - foot;
     const int roomW = area.Width() - e;
     const int rooms[2] = {preferAbove ? aboveRoom : belowRoom, preferAbove ? belowRoom : aboveRoom};
     bool found = false;
@@ -185,24 +191,29 @@ inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect ca
         int w = 0, h = 0;
         std::vector<Rect> c = LayoutCells(widths, g.lineH, v, v ? big : roomW, v ? room : big,
                                           g.padX, g.padY, g.gapX, &w, &h);
-        if (w <= roomW && h <= room) { *cells = c; W = w; H = h; vert = v; found = true; }
+        if (w <= roomW && h <= room) {
+          *cells = c; W = w < g.minW ? g.minW : w; H = h + foot; vert = v; found = true;
+        }
       }
     }
     if (!found) {  // nothing fits: columns in the larger side, cells outside the client hidden below
       vert = true;
       *cells = LayoutCells(widths, g.lineH, true, big, aboveRoom > belowRoom ? aboveRoom : belowRoom,
                            g.padX, g.padY, g.gapX, &W, &H);
+      if (g.minW > W) W = g.minW;
+      H += foot;
     }
     placed = PlaceCandidate(caret, W + e, H + e, area, g.gap, preferAbove, how, side);
   }
   const int cw = placed.Width() - e, ch = placed.Height() - e;
+  const int contentBottom = ch - foot;  // cells must not draw into the pager
   int shown = 0;
   for (auto &c : *cells) {
     // A row must be wholly visible. An item wider than the whole panel (only possible when it is
     // wider than the work area, or column cells widened by it) is cut at the client edge, so it
     // stays readable from its start and clickable; a cell that starts past the edge is hidden.
     if (c.right > cw && c.left < cw - g.padX) c.right = cw;
-    if (c.left < 0 || c.top < 0 || c.right > cw || c.bottom > ch) c = Rect{0, 0, 0, 0};
+    if (c.left < 0 || c.top < 0 || c.right > cw || c.bottom > contentBottom) c = Rect{0, 0, 0, 0};
     else ++shown;
   }
   if (visible) *visible = shown;

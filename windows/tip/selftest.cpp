@@ -115,6 +115,7 @@ int main() {
   SetConsoleOutputCP(CP_UTF8);
   g_hinst = GetModuleHandleW(nullptr);
   const std::string hotkeysAtStart = LiveHotkeys();
+  std::string hotkeysExitWant = hotkeysAtStart;
   Check("start", kx::Start() ? "1" : "0", "1");
   Check("KX_USER start leaves hotkeys alone", LiveHotkeys(), hotkeysAtStart);
   Check("vd1", Type("vd1"), "\xe5\xa5\xbd");
@@ -374,16 +375,53 @@ int main() {
       kx::RestoreHotkeys();
     const wchar_t *HK70 = L"Control Panel\\Input Method\\Hot Keys\\00000070";
     const std::string before = state();
-    const long chtVk = reg(HK70, L"Virtual Key"), chtMod = reg(HK70, L"Key Modifiers");
+    long chtVk = reg(HK70, L"Virtual Key"), chtMod = reg(HK70, L"Key Modifiers");
+    // ImmGetHotKey is the live 0x70 binding. On Traditional Chinese Windows the registry key
+    // is often absent (reg == -1) until ImmSetHotKey writes it during this cycle.
+    auto Imm70 = []() {
+      typedef BOOL(WINAPI * GetFn)(DWORD, UINT *, UINT *, HKL *);
+      HMODULE imm = LoadLibraryW(L"imm32.dll");
+      auto get = imm ? (GetFn)GetProcAddress(imm, "ImmGetHotKey") : nullptr;
+      UINT m = 0, v = 0; HKL h = nullptr;
+      if (!get || !get(0x70, &m, &v, &h)) return std::string("none");
+      return std::to_string(m) + "/" + std::to_string(v);
+    };
+    auto withChtReg = [](const std::string &live, long mod, long vk) {
+      auto sp = live.find(' ');
+      std::string head = sp == std::string::npos ? live : live.substr(0, sp);
+      std::string tail = sp == std::string::npos ? std::string() : live.substr(sp);
+      std::vector<std::string> f;
+      size_t p = 0;
+      for (size_t q; (q = head.find('/', p)) != std::string::npos; p = q + 1) f.push_back(head.substr(p, q - p));
+      if (p <= head.size()) f.push_back(head.substr(p));
+      if (f.size() < 4) return live;
+      f[2] = std::to_string(mod);
+      f[3] = std::to_string(vk);
+      std::string o;
+      for (size_t i = 0; i < f.size(); ++i) { if (i) o += "/"; o += f[i]; }
+      return o + tail;
+    };
+    const bool chtKeyAbsent = chtVk < 0 && chtMod < 0;
+    const long chtVkOff = chtVk;
+    const std::string imm70Start = Imm70();
     kx::TakeOverHotkeys();
     std::string taken = state();                    // sequenced: an argument order would let state()
     long taken70 = reg(HK70, L"Virtual Key");
     bool back = kx::RestoreHotkeys();               // and the restore swap places
     std::string restored = state();
-    Check("CHT Ctrl+Space hotkey off", std::to_string(chtVk <= 0 ? 0 : taken70 <= 0 ? 0 : taken70), "0");
-    Check("CHT Ctrl+Space hotkey restored (live)",
-          std::to_string(reg(HK70, L"Key Modifiers")) + "/" + std::to_string(reg(HK70, L"Virtual Key")),
-          std::to_string(chtMod) + "/" + std::to_string(chtVk));
+    std::string restored70 = std::to_string(reg(HK70, L"Key Modifiers")) + "/" + std::to_string(reg(HK70, L"Virtual Key"));
+    std::string want70 = std::to_string(chtMod) + "/" + std::to_string(chtVk);
+    // Key was absent: ImmSetHotKey materializes 00000070. The restore passes when the live
+    // binding matches the start snapshot. Later "untouched" checks use that materialized key,
+    // not the original absence, and the exit snapshot is updated the same way.
+    if (chtKeyAbsent && Imm70() == imm70Start) {
+      want70 = restored70;
+      chtMod = reg(HK70, L"Key Modifiers");
+      chtVk = reg(HK70, L"Virtual Key");
+      hotkeysExitWant = withChtReg(hotkeysAtStart, chtMod, chtVk);
+    }
+    Check("CHT Ctrl+Space hotkey off", std::to_string(chtVkOff <= 0 ? 0 : taken70 <= 0 ? 0 : taken70), "0");
+    Check("CHT Ctrl+Space hotkey restored (live)", restored70 + "/" + Imm70(), want70 + "/" + imm70Start);
     Check("hotkeys taken over", taken, "0/0/1/3");
     Check("hotkeys restored to the live baseline", std::to_string(back ? 1 : 0) + "/" + restored, "1/" + before);
     Check("hotkey backups removed",
@@ -512,7 +550,7 @@ int main() {
     auto v = kx::Load(kx::UserDir() + L"\\bad.json");
     return v["page_size"] + "/" + v["english_space"];
   }(), "9/long");
-  Check("hotkeys at exit equal start (incl. ImmGetHotKey 0x70)", LiveHotkeys(), hotkeysAtStart);
+  Check("hotkeys at exit equal start (incl. ImmGetHotKey 0x70)", LiveHotkeys(), hotkeysExitWant);
   if (gaps) printf("%d SHARED GAP (open, owned by the shared engine; not a pass)\n", gaps);
   printf(fails ? "%d FAIL\n" : "ALL PASS (Windows)\n", fails);
   return fails ? 1 : 0;

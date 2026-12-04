@@ -442,12 +442,27 @@ class Engine:
         return self.property(h, "kinfx_blur")
 
     def view(self, h):
-        """(preedit, cursor_chars, page_size, candidates[(text, comment)])."""
+        """(preedit, cursor_chars, page_size, candidates[(text, comment)],
+        page_no, is_last_page, highlighted).
+
+        The first four values stay in place so existing ``[0]`` / ``[3]`` callers
+        keep working. ``page_no`` (f[3]), ``is_last_page`` (f[4] != \"0\") and
+        ``highlighted`` (f[5]) mirror macOS ``RimeView``. A missing context is
+        page 0, last page, highlight 0 — the same empty-menu defaults.
+        """
         raw = self._take(self.lib.kx_context(self.native_session(h)))
         if raw is None:
-            return "", 0, 0, []
+            return "", 0, 0, [], 0, True, 0
         f = raw.split("\x1f")
-        pre = f[0]
-        cur = len(pre.encode("utf-8")[: int(f[1] or 0)].decode("utf-8", "ignore"))
+        pre = f[0] if f else ""
+        cur = 0
+        if len(f) > 1:
+            cur = len(pre.encode("utf-8")[: int(f[1] or 0)].decode("utf-8", "ignore"))
+        page = int(f[2] or 0) if len(f) > 2 else 0
+        page_no = int(f[3] or 0) if len(f) > 3 else 0
+        # librime prints is_last_page as 0/1. Missing or non-zero means last,
+        # matching Engine.swift (`f[4] != "0"`).
+        is_last = (f[4] != "0") if len(f) > 4 else True
+        highlighted = int(f[5] or 0) if len(f) > 5 else 0
         cands = [tuple((c.split("\x1e", 1) + [""])[:2]) for c in f[6:]]
-        return pre, cur, int(f[2] or 0), cands
+        return pre, cur, page, cands, page_no, is_last, highlighted

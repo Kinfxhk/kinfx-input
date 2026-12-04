@@ -558,8 +558,10 @@ local function read_env(env)
   -- association/space: page (Windows: Space pages the list and is swallowed,
   -- default) | type (Space closes the list and types a space).
   env.assoc_space = config_str(config, "association/space", "page")
-  -- association/paren_pick: false (default) = Shift+9 after a pick types （ and
-  -- closes the list (HKEPC: 遊戲越獄（ came out 越獄訟) | true = Shift+9 picks slot 9.
+  -- association/paren_pick: false (default) = Shift+9 after a pick types a
+  -- parenthesis and closes the list (HKEPC: 遊戲越獄（ came out 越獄訟).
+  -- Without ascii_punct_default that is （ unless ascii_punct is on; with it,
+  -- （ only while full_shape is on. true = Shift+9 picks slot 9.
   env.paren_pick = pm.config_bool(config, "association/paren_pick", false)
   -- win_quick/period_pages: false (default) = "." with a menu commits the
   -- highlighted candidate, then the punctuator types 。 (vd. -> 好。, Windows Quick)
@@ -1648,13 +1650,22 @@ function process(key, env)
   if not key:release() and assoc_active(ctx) and
      not (key:ctrl() or key:alt() or key:super()) then
     -- Shift+9 sent as 9 / KP_9 with the Shift mask (direct process_key, some
-    -- remote or on-screen keyboards): the punctuator would type 9, so commit （ here.
+    -- remote or on-screen keyboards): the punctuator would type 9, so commit
+    -- the parenthesis here.
     local shift_nine = key:shift() and (kc == 0x39 or kc == 0xffb9)
     if ASSOC_PUNCT[repr] or (repr == "space" and env.assoc_space == "type")
        or ((kc == 0x28 or shift_nine) and not env.paren_pick) then
       close_assoc(ctx)
       if shift_nine and kc ~= 0x28 then
-        local wide_paren = env.ascii_punct_default and full_shape(env) or (not ctx:get_option("ascii_punct"))
+        -- Not `a and b or c`: full_shape() == false is falsy and would fall
+        -- through to the ascii_punct branch (Shift+9 typed （ under
+        -- ascii_punct_default).
+        local wide_paren
+        if env.ascii_punct_default then
+          wide_paren = full_shape(env)
+        else
+          wide_paren = not ctx:get_option("ascii_punct")
+        end
         env.engine:commit_text(wide_paren and "（" or "(")
         return kAccepted
       end

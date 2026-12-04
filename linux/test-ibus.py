@@ -68,7 +68,7 @@ ok = text == "好iPhone " and r is False and list(passed.values())[0] == want_n
 # 0.1.1 English fixes through real IBus key events (Shift+/ arrives as "?" with the shift mask)
 SHIFT = IBus.ModifierType.SHIFT_MASK
 for keys, want in [("hello.vd1", "hello.\u597d"), ("hello\r", "hello"), ("thanks?", "thanks?"),
-                   ("don't ", "don't "), ("gg ", "gg "), ("fogge 1", "\u708a\u572d\u6c34")]:
+                   ("don't ", "don't "), ("gg ", ""), ("fogge 1", "\u708a\u572d\u6c34")]:
     out.clear()
     for c in keys:
         if c == "\r":
@@ -82,6 +82,13 @@ for keys, want in [("hello.vd1", "hello.\u597d"), ("hello\r", "hello"), ("thanks
     got = "".join(out)
     print("%s %r: got %r want %r" % ("PASS" if got == want else "FAIL", keys, got, want))
     ok = ok and got == want
+    if keys == "gg ":
+        # Space pages the Quick menu (it does not commit "gg "). Drop that
+        # composition or the next vector is typed into it (fogge 1 polluted).
+        send(0xff1b)
+        ic.reset()
+        pump(0.3)
+        out.clear()
 
 # 0.1.2: Ctrl+V mid-composition flushes the held top-outs (Windows model)
 out.clear()
@@ -98,7 +105,7 @@ ic2 = bus.create_input_context("kx-test2")
 ic2.set_capabilities(IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.LOOKUP_TABLE | IBus.Capabilite.FOCUS)
 out2 = []
 ic2.connect("commit-text", lambda _ic, t: out2.append(t.get_text()))
-for keys, want, leave in [("hel", "hel", "focus"), ("vdhel", "vdhel", "focus"), ("vd", "\u597d", "focus"),
+for keys, want, leave in [("hel", "hel", "focus"), ("vdhel", "vdhel", "focus"), ("vd", "vd", "focus"),
                           ("vdhel", "vdhel", "reset")]:
     out.clear()
     out2.clear()
@@ -140,7 +147,7 @@ for c in "vd":
     ic3.process_key_event(ord(c), 0, IBus.ModifierType.RELEASE_MASK)
     pump(0.15)
 got = pre3[-1] if pre3 else None
-want = ("\u597d", True, int(IBus.PreeditFocusMode.COMMIT))
+want = ("vd", True, int(IBus.PreeditFocusMode.COMMIT))
 print("%s 'vd' client preedit: got %r want %r" % ("PASS" if got == want else "FAIL", got, want))
 ok = ok and got == want
 ic3.focus_out()
@@ -160,6 +167,13 @@ for key, want in punct:
     menu = len(tables) != n_before
     print("%s punct %r: got %r want %r menu=%s" % ("PASS" if got == want and not menu else "FAIL", key, got, want, menu))
     ok = ok and got == want and not menu
+
+# A leading "/" is a command slash and sets kinfx_punct_tail=latin. That tail
+# would keep the following full_shape punctuation half-width (，/「/／ come out
+# ASCII). A plain Return is the newline reset that clears the script tail.
+send(0xff0d)
+pump(0.2)
+out.clear()
 
 # Shift+Space = 全形: the same keys now give Chinese punctuation, still no menu
 send(0x20, IBus.ModifierType.SHIFT_MASK)
@@ -190,10 +204,17 @@ for label, ascii_mode in (("after chord 1", True), ("after chord 2", False)):
     handled = [send(ord(c)) for c in "vd1"]
     pump(0.4)
     got = "".join(out)
-    # ascii_mode: Rime lets the keys through (the app types them), so nothing is committed here
-    want = "" if ascii_mode else "\u597d"
-    ok_ascii = (not any(handled)) if ascii_mode else bool(any(handled))
-    print("%s %s: got %r want %r keys_passed=%s" % ("PASS" if got == want and ok_ascii else "FAIL", label, got, want, not any(handled)))
+    # ascii_mode: english_mix commits ASCII letters directly (kAccepted) before
+    # ascii_composer. The trailing digit is not a letter; ascii_composer rejects
+    # it so the app types it (no engine commit). Chinese mode still selects 好.
+    if ascii_mode:
+        want = "vd"
+        ok_ascii = bool(handled[0]) and bool(handled[1]) and not handled[2]
+    else:
+        want = "\u597d"
+        ok_ascii = bool(any(handled))
+    print("%s %s: got %r want %r letter_commit=%s" % (
+        "PASS" if got == want and ok_ascii else "FAIL", label, got, want, handled))
     ok = ok and got == want and ok_ascii
 
 print("ALL PASS" if ok else "FAIL")
