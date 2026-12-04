@@ -1904,9 +1904,9 @@ function process(key, env)
   -- A hyphen during a tracked run joins a Latin token (e-mail, x-ray, hard-coded).
   -- On page 0, key_binder's minus → Page_Up is a no-op that used to swallow '-'.
   -- On a later page, and only when this is not an English join, '-' still pages.
-  if plain and kc == 0x2d and env.hyphen ~= "off" and S.raw ~= "" then
+  if plain and kc == 0x2d and env.hyphen ~= "off" and S.raw ~= "" and not chinese_held(ctx) then
     local text = nil
-    if space_allowed(env, S.raw) and not chinese_held(ctx) then
+    if space_allowed(env, S.raw) then
       text = space_text(env, S.raw)
     end
     if not text and unknown_space_ok(env, ctx) then
@@ -1919,9 +1919,9 @@ function process(key, env)
     return kNoop
   end
   -- Underscore stays inside one identifier (user_id, my_var, is_valid).
-  if plain and kc == 0x5f and S.raw ~= "" then
+  if plain and kc == 0x5f and S.raw ~= "" and not chinese_held(ctx) then
     local text = nil
-    if space_allowed(env, S.raw) and not chinese_held(ctx) then
+    if space_allowed(env, S.raw) then
       text = space_text(env, S.raw)
     end
     if not text and unknown_space_ok(env, ctx) then

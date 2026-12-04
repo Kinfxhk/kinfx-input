@@ -310,6 +310,7 @@ local function handle_pick(env, ctx, repr)
   end
   seg.selected_index = index
   ctx:confirm_current_selection()
+  env.assoc_navigated = false
   open_assoc(env, ctx, cand.text)
   return kAccepted
 end
@@ -362,16 +363,26 @@ local function handle_assoc(env, ctx, key, repr)
   -- it too (english_mix, before ascii_composer); a Shift press alone must not,
   -- or Shift+digit could never pick.
   if repr == "Escape" or repr == "BackSpace" then
+    env.assoc_navigated = false
     close_assoc(ctx)
     return kAccepted
   end
+  -- Track explicit navigation inside association list so Return confirms
+  -- whichever candidate the user navigated to (including slot 0 on any page).
+  if repr == "Up" or repr == "Down" or repr == "Left" or repr == "Right"
+      or repr == "Page_Up" or repr == "Page_Down" or repr == "equal" or repr == "minus" then
+    env.assoc_navigated = true
+    return kNoop
+  end
   -- Enter closes and still reaches the app as a newline when the highlight
-  -- has not moved (vd1 Return). After Up/Down (or Left/Right highlight) the
-  -- highlighted suffix is selected, including the 9th candidate on the page.
+  -- has not moved (vd1 Return). After Up/Down (or Left/Right/Page navigation)
+  -- the highlighted suffix is selected, including slot 0 and the 9th candidate.
   if repr == "Return" or repr == "KP_Enter" then
     local start = page_start_of(seg, ps)
     local idx = seg.selected_index or start
-    if idx ~= start and idx >= 0 then
+    local moved = env.assoc_navigated or idx ~= start
+    env.assoc_navigated = false
+    if moved and idx >= 0 then
       return pick_assoc(ctx, seg, idx)
     end
     close_assoc(ctx)

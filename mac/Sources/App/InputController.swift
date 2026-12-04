@@ -81,10 +81,6 @@ final class KINFXInputController: IMKInputController {
       return false
     case .keyDown:
       chord.noteKey()
-      if leftShift.consumeKey(plain: Self.bare(mods)) {
-        let down = ShiftEnglish.leftShift(down: true)
-        _ = engine.key(session, down.0, down.1)
-      }
       // characters and charactersIgnoringModifiers are different under Control/Option/Command.
       // Passing the same string twice made Ctrl+V look like a literal.
       return keyDown(event.keyCode, event.characters ?? "", event.charactersIgnoringModifiers ?? "", mods, sender)
@@ -154,8 +150,14 @@ final class KINFXInputController: IMKInputController {
     }()
     guard let client = sender as? IMKTextInput, ensureSession(),
           let (k, m) = RimeKeys.keyDown(keyCode: keyCode, chars: chars, bare: bare, mods: mods) else {
+      // Disarm any pending bare Left Shift tap without forwarding an unmatched Shift_L press.
+      _ = leftShift.consumeKey(plain: false)
       if let d = appFallbackDigit, session != 0 { engine.noteAppFallback(session, isAsciiDigit: d) }
       return false
+    }
+    if leftShift.consumeKey(plain: Self.bare(mods)) {
+      let down = ShiftEnglish.leftShift(down: true)
+      _ = engine.key(session, down.0, down.1)
     }
     // Shifted keys, including uppercase letters, go to the engine. A bare Left
     // Shift tap is flagsChanged (ShiftEnglish.leftShift), not a keyDown intercept.
