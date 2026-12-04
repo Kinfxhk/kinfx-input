@@ -37,6 +37,49 @@ check("ctrl+v from inputText (control char as bare)", km(RimeKeys.keyDown(keyCod
 check("space", km(RimeKeys.keyDown(keyCode: 49, chars: " ", bare: " ", mods: [])), "20/0")
 check("left shift down", km(RimeKeys.flagsChanged(keyCode: 56, mods: .shift)), "ffe1/1")
 check("left shift up", km(RimeKeys.flagsChanged(keyCode: 56, mods: [])), "ffe1/40000000")
+// The controller does not use flagsChanged's Shift bit for a bare Left Shift.
+// english_mix matches Shift_L (mask 0) then Shift_L+kReleaseMask.
+check("native left shift press", km(ShiftEnglish.leftShift(down: true)), "ffe1/0")
+check("native left shift release", km(ShiftEnglish.leftShift(down: false)), "ffe1/40000000")
+check("association space default pages", Settings.defaults()["space_after_pick"]!, "page")
+check("association space reaches rime", String(Settings.rimeCustom(Settings.defaults()).contains("\"association/space\": page")), "true")
+
+var chord = ModifierChord()
+check("bare shift is not a mode chord", String(chord.noteModifier(keyCode: 56, down: true) || chord.noteModifier(keyCode: 56, down: false)), "false")
+chord.reset()
+_ = chord.noteModifier(keyCode: 59, down: true)
+_ = chord.noteModifier(keyCode: 56, down: true)
+_ = chord.noteModifier(keyCode: 56, down: false)
+check("ctrl+shift completes on last release", String(chord.noteModifier(keyCode: 59, down: false)), "true")
+chord.reset()
+_ = chord.noteModifier(keyCode: 56, down: true)
+_ = chord.noteModifier(keyCode: 59, down: true)
+_ = chord.noteModifier(keyCode: 59, down: false)
+check("shift then ctrl completes on last release", String(chord.noteModifier(keyCode: 56, down: false)), "true")
+chord.reset()
+_ = chord.noteModifier(keyCode: 59, down: true)
+_ = chord.noteModifier(keyCode: 56, down: true)
+chord.noteKey()
+_ = chord.noteModifier(keyCode: 56, down: false)
+check("ctrl+shift+key is not a chord", String(chord.noteModifier(keyCode: 59, down: false)), "false")
+chord.reset()
+_ = chord.noteModifier(keyCode: 58, down: true)
+_ = chord.noteModifier(keyCode: 60, down: true)
+_ = chord.noteModifier(keyCode: 60, down: false)
+check("alt+right-shift completes", String(chord.noteModifier(keyCode: 58, down: false)), "true")
+
+var tap = LeftShiftTracker()
+check("bare shift press arms", String(describing: tap.flags(keyCode: 56, down: true, bare: true, chordCompleted: false)), "arm")
+check("bare shift release is the native tap", String(describing: tap.flags(keyCode: 56, down: false, bare: true, chordCompleted: false)), "tap")
+tap.reset()
+_ = tap.flags(keyCode: 56, down: true, bare: true, chordCompleted: false)
+check("shifted key sends the press first", String(tap.consumeKey(plain: true)), "true")
+check("release after a shifted key is not a second tap", String(describing: tap.flags(keyCode: 56, down: false, bare: true, chordCompleted: false)), "release")
+tap.reset()
+_ = tap.flags(keyCode: 56, down: true, bare: true, chordCompleted: false)
+check("ctrl joining a held shift drops the tap", String(describing: tap.flags(keyCode: 59, down: true, bare: false, chordCompleted: false)), "drop")
+check("shift release inside the chord is not a tap", String(describing: tap.flags(keyCode: 56, down: false, bare: false, chordCompleted: false)), "drop")
+check("chord completion does not synthesize a tap", String(describing: tap.flags(keyCode: 59, down: false, bare: true, chordCompleted: true)), "drop")
 
 // Engine.
 let args = CommandLine.arguments
@@ -105,10 +148,20 @@ check("word Enter", typeKeys([0x68, 0x65, 0x6c, 0x6c, 0x6f, ret]), "hello")
 check("chinese Enter unchanged", typeKeys([0x76, 0x64, ret]), "\u{597D}")
 check("word ?", type("thanks?").commit, "thanks?")
 check("contraction", type("don't ").commit, "don't ")
-check("gg space", type("gg ").commit, "gg ")
+check("gg space pages chinese", type("gg ").commit, "")
 check("gg1 still chinese", type("gg1").commit, "\u{572D}")
 check("ez space still pages", type("ez ").commit, "")
 check("/init space", type("/init ").commit, "/init ")
+check("capitalized SCOWL december", type("december ").commit, "December ")
+check("capitalized SCOWL english", type("english ").commit, "English ")
+check("curated acronym asml", type("asml ").commit, "ASML ")
+check("modern dev word mkdir", type("mkdir ").commit, "mkdir ")
+check("6-letter OOV swiftc", type("swiftc ").commit, "swiftc ")
+check("hyphenated e-mail", type("e-mail ").commit, "e-mail ")
+check("2-letter camelCase myVar", type("myVar ").commit, "myVar ")
+check("underscore user_id", type("user_id ").commit, "user_id ")
+check("trailing digit mp3", type("mp3 ").commit, "MP3 ")
+check("invalid 2-code zz space", type("zz ").commit, "zz ")
 
 // 0.1.2: paste mid-composition keeps the held top-outs (Windows model), drops the letters.
 check("held top-outs flush before Ctrl+V", { () -> String in
@@ -144,65 +197,67 @@ for (keys, want) in [("hel", "hel"), ("vdhel", "vdhel"), ("vd", "vd"), ("vd1hel"
 }
 
 
-// Shift + letter on a short composition (ShiftEnglish). A bare Shift tap never
-// reaches the controller on current macOS (0 flagsChanged events), so this is the
-// gesture the controller can actually see.
-for (pre, mods, key, want) in [
-  ("a", RimeKeys.Mods.shift, "x", true),
-  ("as", RimeKeys.Mods.shift, "x", true),
-  ("as", RimeKeys.Mods.shift, "1", true),
-  ("asd", RimeKeys.Mods.shift, "x", false),
-  ("as", [], "x", false),
-  ("as", [.shift, .command], "x", false),
-  ("", RimeKeys.Mods.shift, "x", false),
-  ("as", RimeKeys.Mods.shift, "\u{4E2D}", false),
+// ShiftEnglish no longer intercepts Shift+key. Approach 3 delivers flagsChanged,
+// and a bare Left Shift press/release is the native english_mix commit. These
+// helpers stay false so they cannot race that tap.
+for (pre, mods, key) in [
+  ("a", RimeKeys.Mods.shift, "x"),
+  ("as", RimeKeys.Mods.shift, "x"),
+  ("as", RimeKeys.Mods.shift, "1"),
+  ("asd", RimeKeys.Mods.shift, "x"),
+  ("as", [] as RimeKeys.Mods, "x"),
+  ("as", [.shift, .command], "x"),
+  ("", RimeKeys.Mods.shift, "x"),
+  ("as", RimeKeys.Mods.shift, "\u{4E2D}"),
 ] {
   let got = ShiftEnglish.shouldCommit(preedit: pre, mods: mods, chars: key)
-  check("shift-english preedit=\(pre) key=\(key)", got ? "true" : "false", want ? "true" : "false")
+  check("shift-english retired preedit=\(pre) key=\(key)", got ? "true" : "false", "false")
 }
 
-// The commit the controller triggers: press+release Left Shift through the engine.
-func shiftTap(_ sess: UInt) -> String {
-  _ = engine.key(sess, 0xffe1, 1)
+// The commit the controller triggers: Shift_L press mask 0, then release
+// kReleaseMask. Mask 1 (Weasel's Shift+Shift_L) remains accepted by the same path.
+func shiftTap(_ sess: UInt, _ pressMask: Int32) -> String {
+  _ = engine.key(sess, 0xffe1, pressMask)
   _ = engine.key(sess, 0xffe1, 0x40000000)
   return engine.takeCommit(sess) ?? ""
 }
-for (keys, want) in [("a", "a"), ("as", "as"), ("abc", "abc"), ("abcd", "abcd"), ("abcde", "abcde")] {
-  let sess = engine.newSession(); defer { engine.destroy(sess) }
-  for ch in keys.unicodeScalars { _ = engine.key(sess, Int32(ch.value), 0); _ = engine.takeCommit(sess) }
-  check("\(keys) + shift tap stays literal", shiftTap(sess), want)
+for pressMask: Int32 in [0, 1] {
+  for (keys, want) in [("a", "a"), ("as", "as"), ("abc", "abc"), ("abcd", "abcd"), ("abcde", "abcde")] {
+    let sess = engine.newSession(); defer { engine.destroy(sess) }
+    for ch in keys.unicodeScalars { _ = engine.key(sess, Int32(ch.value), 0); _ = engine.takeCommit(sess) }
+    check("\(keys) + shift tap mask=\(pressMask) stays literal", shiftTap(sess, pressMask), want)
+  }
 }
 
 
-// A shifted run after the commit: further keys are typed literally, with the case
-// the OS produced (Caps Lock on/off is handled by the OS, not by us).
-for (chars, mods, cont, want) in [
-  ("B", RimeKeys.Mods.shift, true, true),
-  ("b", RimeKeys.Mods.shift, true, true),
-  (";", RimeKeys.Mods.shift, true, true),
-  (" ", RimeKeys.Mods.shift, true, false),
-  ("b", [], true, false),
-  ("b", RimeKeys.Mods.shift, false, false),
-  ("b", [.shift, .command], true, false),
+// A shifted run is no longer inserted by the shell. shouldTypeDirectly stays
+// false so it cannot swallow Shift+Space (full_shape) or a shifted letter.
+for (chars, mods, cont) in [
+  ("B", RimeKeys.Mods.shift, true),
+  ("b", RimeKeys.Mods.shift, true),
+  (";", RimeKeys.Mods.shift, true),
+  (" ", RimeKeys.Mods.shift, true),
+  ("b", [] as RimeKeys.Mods, true),
+  ("b", RimeKeys.Mods.shift, false),
+  ("b", [.shift, .command], true),
 ] {
   let got = ShiftEnglish.shouldTypeDirectly(chars: chars, mods: mods, continuing: cont)
-  check("shift-run chars=\(chars) cont=\(cont)", got ? "true" : "false", want ? "true" : "false")
+  check("shift-run retired chars=\(chars) cont=\(cont)", got ? "true" : "false", "false")
 }
 
 // Shift+Space is reserved for Rime's full_shape toggle: shouldCommit must never
-// fire for a space, so the width command reaches the engine unchanged. Other
-// printable ASCII keys (! 1 …) keep the existing short-code English gesture.
-for (preedit, chars, mods, expected) in [
-  ("of", " ", RimeKeys.Mods.shift, false),
-  ("of", "!", RimeKeys.Mods.shift, true),
-  ("of", "1", RimeKeys.Mods.shift, true),
-  ("hel", " ", RimeKeys.Mods.shift, false),
-  ("", " ", RimeKeys.Mods.shift, false),
-  ("of", " ", [.shift, .command], false),
-  ("人火", " ", RimeKeys.Mods.shift, false),
+// fire, so the width command reaches the engine unchanged.
+for (preedit, chars, mods) in [
+  ("of", " ", RimeKeys.Mods.shift),
+  ("of", "!", RimeKeys.Mods.shift),
+  ("of", "1", RimeKeys.Mods.shift),
+  ("hel", " ", RimeKeys.Mods.shift),
+  ("", " ", RimeKeys.Mods.shift),
+  ("of", " ", [.shift, .command] as RimeKeys.Mods),
+  ("人火", " ", RimeKeys.Mods.shift),
 ] {
-  check("legacy Shift collision preedit=\(preedit) chars=\(String(reflecting: chars)) mods=\(mods.rawValue)",
-        String(ShiftEnglish.shouldCommit(preedit: preedit, mods: mods, chars: chars)), String(expected))
+  check("legacy Shift collision retired preedit=\(preedit) chars=\(String(reflecting: chars)) mods=\(mods.rawValue)",
+        String(ShiftEnglish.shouldCommit(preedit: preedit, mods: mods, chars: chars)), "false")
 }
 check("ShiftSpace mapping reaches engine unchanged when not intercepted", km(RimeKeys.keyDown(keyCode: 49, chars: " ", bare: " ", mods: .shift)), "20/1")
 check("Right remains Rime candidate paging key", km(RimeKeys.keyDown(keyCode: 124, chars: nil, bare: nil, mods: [])), "ff53/0")

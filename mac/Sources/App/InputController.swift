@@ -9,18 +9,24 @@ final class KINFXInputController: IMKInputController {
   /// composition by the time focus leaves (macOS can clear the marked text first),
   /// so an unfinished English run is not silently dropped on blur.
   private var pendingLetters: String = ""
-  /// True while a Shift run is being typed literally, so later letters keep the
-  /// case the OS produced instead of becoming new composition codes.
-  private var shiftRun = false
+  private var chord = ModifierChord()
+  private var leftShift = LeftShiftTracker()
   private weak var candidateClient: AnyObject?
 
   private var engine: Engine { AppDelegate.engine }
 
   private func ensureSession() -> Bool {
-    if session == 0 || !engine.ownsSession(session) { session = engine.newSession() }
+    if session == 0 || !engine.ownsSession(session) {
+      session = engine.newSession()
+      leftShift.reset()
+      chord.reset()
+    }
     return engine.alive(session)
   }
 
+  // IMK Approach 3: recognizedEvents + handle(_:client:). Do not also implement
+  // inputText(_:key:modifiers:client:) — when that exists, IMK never delivers
+  // .flagsChanged, so a bare Left Shift tap cannot reach english_mix.lua.
   @objc(recognizedEvents:)
   override func recognizedEvents(_ sender: Any!) -> Int {
     Trace.log("recognizedEvents")
@@ -30,14 +36,6 @@ final class KINFXInputController: IMKInputController {
   override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
     super.init(server: server, delegate: delegate, client: inputClient)
     Trace.log("controller init client=\(String(describing: inputClient))")
-  }
-
-  // IMK prefers this over handleEvent:client: when both exist (real-key trace, 6ba4532),
-  // so key downs come here; handleEvent still receives flagsChanged for Shift alone.
-  override func inputText(_ string: String!, key keyCode: Int, modifiers flags: Int, client sender: Any!) -> Bool {
-    Trace.log("inputText:key: [\(string ?? "")] key=\(keyCode) flags=\(String(flags, radix: 16))")
-    let mods = Self.mods(NSEvent.ModifierFlags(rawValue: UInt(flags)))
-    return keyDown(UInt16(keyCode), string, string, mods, sender)
   }
 
   private static func mods(_ f: NSEvent.ModifierFlags) -> RimeKeys.Mods {
@@ -50,33 +48,93 @@ final class KINFXInputController: IMKInputController {
     return m
   }
 
+  private static func held(_ keyCode: UInt16, _ mods: RimeKeys.Mods) -> Bool? {
+    switch keyCode {
+    case 56, 60: return mods.contains(.shift)
+    case 59, 62: return mods.contains(.control)
+    case 58, 61: return mods.contains(.option)
+    case 55, 54: return mods.contains(.command)
+    default: return nil
+    }
+  }
+
+  private static func bare(_ mods: RimeKeys.Mods) -> Bool {
+    mods.isDisjoint(with: [.control, .option, .command])
+  }
+
   @objc(handleEvent:client:)
   override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
     Trace.log("handle type=\(event?.type.rawValue ?? 0) key=\(event?.keyCode ?? 0) chars=\((event?.type == .keyDown || event?.type == .keyUp) ? (event?.characters ?? "") : "") flags=\(String(event?.modifierFlags.rawValue ?? 0, radix: 16))")
     guard let event = event, let client = sender as? IMKTextInput, ensureSession() else { return false }
     let mods = Self.mods(event.modifierFlags)
-    var handled = false
     switch event.type {
     case .flagsChanged:
       defer { lastMods = mods }
-      guard mods != lastMods, let (k, m) = RimeKeys.flagsChanged(keyCode: event.keyCode, mods: mods) else { return false }
-      Trace.log("  flags k=\(String(k, radix: 16)) m=\(String(m, radix: 16))")
-      handled = engine.key(session, k, m)
+      guard mods != lastMods, let now = Self.held(event.keyCode, mods), let was = Self.held(event.keyCode, lastMods), now != was else {
+        return false
+      }
+      if let handled = applyFlags(event.keyCode, down: now, mods: mods) {
+        update(client)
+        Trace.log("  -> sent rime handled=\(handled)")
+        return handled
+      }
+      return false
     case .keyDown:
-      return keyDown(event.keyCode, event.characters, event.charactersIgnoringModifiers, mods, sender)
+      chord.noteKey()
+      if leftShift.consumeKey(plain: Self.bare(mods)) {
+        let down = ShiftEnglish.leftShift(down: true)
+        _ = engine.key(session, down.0, down.1)
+      }
+      // characters and charactersIgnoringModifiers are different under Control/Option/Command.
+      // Passing the same string twice made Ctrl+V look like a literal.
+      return keyDown(event.keyCode, event.characters ?? "", event.charactersIgnoringModifiers ?? "", mods, sender)
     default:
       return false
     }
-    update(client)
-    Trace.log("  -> sent rime handled=\(handled)")
-    return handled
   }
 
-  /// Press then release Left Shift in the engine, which is the commit path
-  /// `english_mix.lua` runs when a Shift tap ends a short composition.
-  private func tapLeftShift() {
-    if let (k, m) = RimeKeys.flagsChanged(keyCode: 56, mods: [.shift]) { _ = engine.key(session, k, m) }
-    if let (k, m) = RimeKeys.flagsChanged(keyCode: 56, mods: []) { _ = engine.key(session, k, m) }
+  /// nil: this flagsChanged was not sent to the engine (bare Shift press is only armed).
+  private func applyFlags(_ keyCode: UInt16, down: Bool, mods: RimeKeys.Mods) -> Bool? {
+    let chordHit = chord.noteModifier(keyCode: keyCode, down: down)
+    let bare = Self.bare(mods) && Self.bare(lastMods)
+    let step = leftShift.flags(keyCode: keyCode, down: down, bare: bare, chordCompleted: chordHit)
+    var handled = false
+    var sent = false
+    switch step {
+    case .arm:
+      Trace.log("  left-shift armed")
+      return nil
+    case .tap:
+      let press = ShiftEnglish.leftShift(down: true)
+      let release = ShiftEnglish.leftShift(down: false)
+      _ = engine.key(session, press.0, press.1)
+      handled = engine.key(session, release.0, release.1)
+      sent = true
+      Trace.log("  left-shift tap \(String(press.0, radix: 16))/\(String(press.1, radix: 16)) \(String(release.0, radix: 16))/\(String(release.1, radix: 16))")
+    case .release:
+      let release = ShiftEnglish.leftShift(down: false)
+      handled = engine.key(session, release.0, release.1)
+      sent = true
+      Trace.log("  left-shift release \(String(release.1, radix: 16))")
+    case .drop, .idle:
+      break
+    }
+    if chordHit {
+      // A live composition must be confirmed first or ascii_composer keeps the
+      // next letters inline. Association-only (empty preedit) is not a composition.
+      if !engine.view(session).preedit.isEmpty { _ = engine.key(session, 0xff0d, 0) }
+      handled = engine.key(session, 0x20, RimeKeys.control)
+      Trace.log("  mode chord -> Control+space handled=\(handled)")
+      return handled
+    }
+    if sent { return handled }
+    // Left Shift is only the native tap above. Right Shift inside Ctrl/Option/Command
+    // is a chord or a shortcut, not ascii_composer's commit_text. A bare Right Shift
+    // still falls through to flagsChanged.
+    if keyCode == ShiftEnglish.leftShiftKeyCode || (keyCode == 60 && !bare) { return nil }
+    guard let (k, m) = RimeKeys.flagsChanged(keyCode: keyCode, mods: mods) else { return nil }
+    Trace.log("  flags k=\(String(k, radix: 16)) m=\(String(m, radix: 16))")
+    return engine.key(session, k, m)
   }
 
   private func keyDown(_ keyCode: UInt16, _ chars: String?, _ bare: String?, _ mods: RimeKeys.Mods, _ sender: Any!) -> Bool {
@@ -99,51 +157,30 @@ final class KINFXInputController: IMKInputController {
       if let d = appFallbackDigit, session != 0 { engine.noteAppFallback(session, isAsciiDigit: d) }
       return false
     }
-
-    // Space (including Shift+Space's full_shape command) ends the literal run.
-    // Reset before the early-return branch so the next shifted key cannot reuse it.
-    if !mods.contains(.shift) || k == 0x20 { shiftRun = false }
-
-    // Continuing a shifted run: type the key as-is (correct case with Caps Lock on
-    // or off) instead of letting it start another composition.
-    if ShiftEnglish.shouldTypeDirectly(chars: chars, mods: mods, continuing: shiftRun) {
-      if let text = chars, !text.isEmpty {
-        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-        Trace.log("  shift-run insert [\(text)]")
-      }
-      update(client)
-      return true
-    }
-
-    // Digits and punctuation on a 1–2 code composition still use the short-code
-    // English gesture (as + Shift+1). Letters are not intercepted: an uppercase
-    // letter is the engine's signal that the whole token is English
-    // (english_mix.lua). Swallowing it here and inserting only the capital
-    // splits camelCase — FaZe → FaZ水, iPad → iP曗, WiFi → WiF戈 — because the
-    // next unshifted letter starts a new Sucheng composition.
-    let shiftLetter: Bool = {
-      guard let u = chars?.unicodeScalars, u.count == 1, let c = u.first else { return false }
-      return (0x41...0x5a).contains(c.value) || (0x61...0x7a).contains(c.value)
-    }()
-    if !shiftLetter && ShiftEnglish.shouldCommit(preedit: engine.view(session).preedit, mods: mods, chars: chars) {
-      tapLeftShift()
-      if let text = engine.takeCommit(session) {
-        Trace.log("  shift-english commit [\(text)]")
-        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-        if let literal = chars, !literal.isEmpty {
-          client.insertText(literal, replacementRange: NSRange(location: NSNotFound, length: 0))
-          shiftRun = true
-        }
-        update(client)
-        return true
-      }
-      // nothing was committed (empty or non-code composition): fall through
-    }
+    // Shifted keys, including uppercase letters, go to the engine. A bare Left
+    // Shift tap is flagsChanged (ShiftEnglish.leftShift), not a keyDown intercept.
     Trace.log("  key k=\(String(k, radix: 16)) m=\(String(m, radix: 16))")
     let handled = engine.key(session, k, m)
     update(client)
     Trace.log("  -> sent rime handled=\(handled)")
     return handled
+  }
+
+  private func pickCandidate(_ index: Int) {
+    guard AppDelegate.panel.owns(ObjectIdentifier(self)),
+          session != 0, engine.alive(session),
+          let client = candidateClient as? IMKTextInput else { return }
+    guard engine.selectCandidate(session, index) else { return }
+    update(client)
+  }
+
+  private func pageCandidates(_ down: Bool) {
+    guard AppDelegate.panel.owns(ObjectIdentifier(self)),
+          session != 0, engine.alive(session),
+          let client = candidateClient as? IMKTextInput else { return }
+    // XK_Page_Up / XK_Page_Down. Same keys the keyboard pager already sends.
+    _ = engine.key(session, down ? 0xff56 : 0xff55, 0)
+    update(client)
   }
 
   // Push commit text, preedit and candidates to the client after every key.
@@ -173,6 +210,10 @@ final class KINFXInputController: IMKInputController {
         var rect = NSRect.zero
         client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
         return rect
+      }, onSelect: { [weak self] index in
+        self?.pickCandidate(index)
+      }, onPage: { [weak self] down in
+        self?.pageCandidates(down)
       })
     }
   }
@@ -184,6 +225,11 @@ final class KINFXInputController: IMKInputController {
 
   private func blur(_ client: IMKTextInput) {
     candidateClient = nil
+    if leftShift.cancel() {
+      let release = ShiftEnglish.leftShift(down: false)
+      _ = engine.key(session, release.0, release.1)
+    }
+    chord.reset()
     let committed = engine.blur(session) ?? ""
     // The engine keeps the run normally; if focus loss already cleared it, fall back
     // to the letters the preedit showed so an unfinished English run survives.
@@ -198,6 +244,8 @@ final class KINFXInputController: IMKInputController {
 
   override func activateServer(_ sender: Any!) {
     Trace.log("activateServer \(String(describing: sender))")
+    leftShift.reset()
+    chord.reset()
     super.activateServer(sender)
     engine.reloadIfSettingsChanged()
   }
@@ -205,6 +253,7 @@ final class KINFXInputController: IMKInputController {
   override func deactivateServer(_ sender: Any!) {
     candidateClient = nil
     if session != 0, let client = sender as? IMKTextInput { blur(client) }
+    else { _ = leftShift.cancel(); chord.reset() }
     AppDelegate.panel.hide(owner: ObjectIdentifier(self))
     super.deactivateServer(sender)
   }

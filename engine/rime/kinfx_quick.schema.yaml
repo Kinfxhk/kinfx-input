@@ -149,11 +149,11 @@ english:
   # KINFX Input overlay: half_shape is ASCII, full_shape is Chinese.
   ascii_punct_default: true
   # 唔喺詞表嘅英文（公司名、識別字）：英文開頭夠 hold_min 個字母之後，再留多 hold_extra 個；
-  # 7 個字母或以上（unknown_space_min）撳空白上屏，其餘撳左 Shift。英文詞嘅開頭（const、async）
-  # 5 個字母起都可以撳空白，6 個字母除外（三對速成碼，空白係翻頁）。0＝關。
-  hold_min: 4
+  # 5 個字母或以上（unknown_space_min）撳空白上屏，其餘撳左 Shift。高頻中文詞（chinese_held）
+  # 仍然由空白翻頁，唔會被未知英文搶走。0＝關。
+  hold_min: 3
   hold_extra: 8
-  unknown_space_min: 7
+  unknown_space_min: 5
   # v0.5.4 左 Shift 補救：開頭 rescue_min 個字母係英文／品牌名開頭，之後斷咗都再留 rescue_extra
   # 個字母，撳左 Shift 就照字母上屏（adsense、zdrav）。空白、數字、其他鍵照 Windows 出中文，
   # 只係頂字遲啲先上屏。0＝關（v0.5.3）。品牌名表：kinfx_names（Wikidata，約 5 千個）。
@@ -180,9 +180,11 @@ english:
 # 聯想詞（上屏一個中文字後出後續詞，同 Windows 聯想）。v0.5。
 association:
   enable: true
+  # kinfx_assoc.dict.yaml is generated with --max 36 (test_gen_assoc.py). Raising
+  # this above the dict cap does not add candidates.
   max: 36
-  # 揀字後第一下空白：type＝關聯想再打空格（中英混打順）｜page＝Windows（翻聯想頁、吞咗）
-  space: type
+  # 揀字後第一下空白：page＝翻聯想頁（預設，Windows，2–4 頁）｜type＝關聯想再打空格
+  space: page
 
 assoc_translator:
   tag: kinfx_assoc
@@ -222,6 +224,10 @@ key_binder:
   import_preset: default
   bindings:
     - { when: has_menu, accept: space, send: Page_Down }
+    # minus/equal page even if the host default.yaml omits paging_with_minus_equal.
+    # bracketleft/bracketright stay punctuation: paging_with_brackets is not bound.
+    - { when: has_menu, accept: minus, send: Page_Up }
+    - { when: has_menu, accept: equal, send: Page_Down }
     - { when: has_menu, accept: Right, send: Page_Down }
     - { when: has_menu, accept: KP_Right, send: Page_Down }
     - { when: has_menu, accept: Left, send: Page_Up }
@@ -257,7 +263,7 @@ recognizer:
     # 零切換混打主路徑：大寫開頭英詞、email、URL
     email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
     # v0.5.9：單碼後面即刻大楷（iPhone、eSIM、xAI）成串留拉丁，唔再頂成 戈Phone。
-    uppercase: "^[a-z][A-Z][-_+.'0-9A-Za-z]*$|[A-Z][-_+.'0-9A-Za-z]*$"
+    uppercase: "^[a-z][A-Z][-_+.'0-9A-Za-z]*$|^[a-z]{2}[A-Z][A-Za-z0-9]*$|[A-Z][-_+.'0-9A-Za-z]*$"
     # v0.5.10：英文詞中間嘅「-」後面再有字母（bait-and-switch），成個詞留拉丁。
     # v0.6.0：縮寫 don't／it's 成個詞留拉丁（english_mix.lua 嘅 APOS_STEM 先會留住 '）。
-    url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|[a-z]+[.].+$|^[a-z]+-[A-Za-z0-9][-.A-Za-z0-9]*$|^[A-Za-z]+'[a-z]+$"
+    url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|[a-z]+[.].+$|^[a-z]+-[A-Za-z0-9][-.A-Za-z0-9]*$|^[a-z]+_[A-Za-z0-9][_A-Za-z0-9]*$|^[A-Za-z]+'[a-z]+$"

@@ -411,10 +411,13 @@ local function hold_latin(env, ctx, word, ch, fallback)
 end
 
 -- Keys that close the association list and then type themselves. Shift+digit
--- symbols (exclam at numbersign ... parenleft) pick from the list instead, and
--- equal stays a page key.
+-- symbols (exclam at numbersign ... parenleft) pick from the list instead.
+-- minus is a page key (key_binder → Page_Up), symmetric with equal → Page_Down,
+-- so it must not close the list. bracketleft/bracketright are NOT bound as
+-- page keys (paging_with_brackets is not in the default patch); they stay here
+-- and type. equal stays a page key.
 local ASSOC_PUNCT = {
-  period = true, comma = true, minus = true, semicolon = true, colon = true,
+  period = true, comma = true, semicolon = true, colon = true,
   question = true, slash = true, apostrophe = true, quotedbl = true,
   bracketleft = true, bracketright = true, braceleft = true, braceright = true,
   backslash = true, bar = true, grave = true, asciitilde = true,
@@ -441,9 +444,11 @@ end
 
 local KEYCODE = { Shift_L = 0xffe1, Shift_R = 0xffe2, Caps_Lock = 0xffe5 }
 
--- Space may commit this word: a common (lowercase) word, or a listed extra
--- such as Gmail. Proper nouns only through Left Shift; they collide with
--- Chinese more and are rarely typed lowercase on purpose.
+-- Space may commit this word: a common (lowercase) word, a listed extra such
+-- as Gmail, or a capitalized SCOWL entry of 4+ letters that is not unsafe
+-- (English, December, NASA). Proper nouns shorter than 4 stay on Left Shift.
+-- Unlisted kinfx_names shout-acronyms (abcd → ABCD) still return nil so the
+-- caller can split them as Sucheng; curated names (env.names) win first.
 local function space_text(env, raw)
   local text, lower = word_text(env.en_mem, raw)
   -- An ordinary lowercase word stays lowercase (word, apple, edge); the
@@ -454,10 +459,15 @@ local function space_text(env, raw)
   if env.names[raw] then
     return env.names[raw]
   end
+  if text and #raw >= 4 and not env.unsafe[raw] then
+    return text
+  end
   local name = word_text(env.names_mem, raw) -- kinfx_names (adsense -> AdSense)
   if name then
     -- kinfx_names acronym (ABCD/abcd) is not a word the user typed. Shouting it
     -- on Space turned abcd into ABCD; the caller splits that run as Sucheng.
+    -- Curated acronyms (asml, hsbc, nasa, …) are in env.names and already
+    -- returned above, so they are not force-split.
     if name ~= raw and name == raw:upper() and not env.names[raw] then
       return nil
     end
@@ -511,11 +521,11 @@ local function unknown_space_ok(env, ctx)
     and unknown_len_ok(env, #S.raw) and not chinese_held(ctx)
 end
 
--- Unknown words after a 4-letter English start: lengths 5 and 7+ only.
--- Length 6 is three full Sucheng pairs, where Space pages the Chinese menu
--- (all such 6-letter runs together: 2.6 changes per 10,000 characters).
+-- Unknown words after an English start: Space once the run is long enough.
+-- Length 6 used to be blocked outright (three Sucheng pairs). A high-frequency
+-- Chinese phrase still wins via chinese_held(); other 5–6 letter runs commit.
 function unknown_len_ok(env, n)
-  return n >= env.unknown_space_min and (n ~= 6 or env.unknown_space_min > 6)
+  return n >= env.unknown_space_min
 end
 
 -- What an end key (Space, comma, period, or any symbol in ASCII-punctuation
@@ -545,9 +555,9 @@ local function read_env(env)
   local on = pm.config_bool(config, "english/enable", true)
   env.smart = on and config_str(config, "english/mode", "smart") == "smart"
   env.space_mode = config_str(config, "english/space", "safe")
-  -- association/space: type (Space closes the list and types a space, default)
-  -- | page (Windows: Space pages the list and is swallowed).
-  env.assoc_space = config_str(config, "association/space", "type")
+  -- association/space: page (Windows: Space pages the list and is swallowed,
+  -- default) | type (Space closes the list and types a space).
+  env.assoc_space = config_str(config, "association/space", "page")
   -- association/paren_pick: false (default) = Shift+9 after a pick types （ and
   -- closes the list (HKEPC: 遊戲越獄（ came out 越獄訟) | true = Shift+9 picks slot 9.
   env.paren_pick = pm.config_bool(config, "association/paren_pick", false)
@@ -573,10 +583,11 @@ local function read_env(env)
   -- keep holding up to hold_extra more letters as an unknown word (company /
   -- product names). 0 = off. Chinese output is still v0.4.1 for every key
   -- except Space / Left Shift on such a run.
-  env.hold_min = config_int(config, "english/hold_min", 4)
+  env.hold_min = config_int(config, "english/hold_min", 3)
   env.hold_extra = config_int(config, "english/hold_extra", 8)
-  -- 7 (v0.5.2): at 5, giorj Space (去合 + j Space) typed giorj (article replay).
-  env.unknown_space_min = config_int(config, "english/unknown_space_min", 7)
+  -- 5: modern 5–6 letter tokens (mkdir, prisma) commit on Space. A held Chinese
+  -- phrase still pages (chinese_held). 0 = off.
+  env.unknown_space_min = config_int(config, "english/unknown_space_min", 5)
   -- english/rescue_min (v0.5.4): a run whose first rescue_min letters are an
   -- English / name prefix stays held for up to rescue_extra more letters even
   -- after it stops being one, so a Left Shift tap still types the letters
@@ -795,7 +806,7 @@ local function init(env)
   env.update_conn = ctx.update_notifier:connect(function(c)
     activate(env)
     if not S.guard and (c.input or "") == "" then
-      env.latin, env.latin_apos, env.dot = nil, false, nil
+      env.latin, env.latin_apos, env.dot, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil
       reset()
       if R.alive then
         rescue_end(env)
@@ -1370,6 +1381,31 @@ local function func(key, env)
   if r0 then
     return r0
   end
+  -- 2-letter + capital is ambiguous: myVar (next key lowercase) stays Latin;
+  -- vdAPI (next key uppercase) still tops out as 好API. Decide on the next key.
+  if env.camel_raw and not key:release() then
+    local ckc = key.keycode
+    if not (ckc >= 0xffe1 and ckc <= 0xffee and ckc ~= 0xffe5 and ckc ~= 0xffe6) then
+      local raw, cap = env.camel_raw, env.camel_cap
+      env.camel_raw, env.camel_cap = nil, nil
+      local crepr = key:repr()
+      if crepr == "Escape" or crepr == "BackSpace" then
+        -- drop the pending capital; the key itself still runs
+      else
+        local lower = not (key:ctrl() or key:alt() or key:super() or key:shift())
+          and ckc >= 0x61 and ckc <= 0x7a
+        local ctxc = env.engine.context
+        if lower then
+          reset()
+          set_input(ctxc, raw .. cap .. string.char(ckc))
+          return kAccepted
+        end
+        local text = pm.first_text(env.main, raw)
+        commit_word(env, ctxc, text or raw)
+        pcall(function() env.engine:process_key(KeyEvent(cap)) end)
+      end
+    end
+  end
   local kc0 = key.keycode
   local ctx0 = env.engine.context
   local seg0 = ctx0.composition and not ctx0.composition:empty() and ctx0.composition:back()
@@ -1413,6 +1449,20 @@ local function func(key, env)
     elseif not (key:ctrl() or key:alt() or key:super())
            and ((kc >= 0x61 and kc <= 0x7a) or (kc >= 0x41 and kc <= 0x5a)) then
       local apos = env.latin_apos
+      -- CamelCase (myVar) and a digit-led hold (gpt4) stay one Latin token.
+      -- Hyphen/dot tokens still drop env.latin so the recognizer's url pattern
+      -- owns the rest (e-mail, llama.cpp).
+      local held = env.latin or ""
+      local camel = held:find("%u") and held:find("[a-z]") and not held:find("[-._']")
+      local digit_hold = held:find("%d") and not held:find("[-.]")
+      if camel or digit_hold then
+        local ch = string.char(kc)
+        if key:shift() and kc >= 0x61 and kc <= 0x7a then ch = ch:upper() end
+        local token = (ctx.input or "") .. ch
+        env.latin = token
+        set_input(ctx, token)
+        return kAccepted
+      end
       env.latin, env.latin_apos = nil, false -- a letter: the token goes on as Latin
       if apos and not ("tsmdrlv"):find(string.char(kc):lower(), 1, true) then
         commit_word(env, ctx, fallback) -- not a contraction: the old text, then this letter
@@ -1423,6 +1473,14 @@ local function func(key, env)
           return r0
         end
       end
+    elseif not (key:ctrl() or key:alt() or key:super())
+           and ((kc >= 0x30 and kc <= 0x39) or kc == 0x5f or kc == 0x2d) then
+      -- sha256 / user_id / gpt-4: keep extending the held Latin token. A digit
+      -- must not fall through to the selector.
+      local token = (ctx.input or "") .. string.char(kc)
+      env.latin = token
+      set_input(ctx, token)
+      return kAccepted
     elseif not (kc >= 0xffe1 and kc <= 0xffee and kc ~= 0xffe5 and kc ~= 0xffe6) then
       env.latin, env.latin_apos = nil, false -- not a modifier press: v0.5.9 text, then this key as usual
       commit_word(env, ctx, fallback)
@@ -1467,6 +1525,28 @@ local function func(key, env)
     return kAccepted
   end
   return r
+end
+
+local function typed_capital(key)
+  if key:ctrl() or key:alt() or key:super() then return nil end
+  local kc = key.keycode
+  if kc >= 0x41 and kc <= 0x5a then return string.char(kc) end
+  -- Some front ends send Shift+v as keycode 'v' plus the Shift mask, not 'V'.
+  if key:shift() and kc >= 0x61 and kc <= 0x7a then
+    return string.char(kc - 32)
+  end
+  return nil
+end
+
+local function menu_page(env, ctx)
+  if not ctx:has_menu() then return 0 end
+  local seg = ctx.composition and not ctx.composition:empty() and ctx.composition:back()
+  if not seg then return 0 end
+  local ps = env.engine.schema.page_size or 9
+  if ps < 1 then ps = 9 end
+  local idx = seg.selected_index or 0
+  if idx < 0 then idx = 0 end
+  return math.floor(idx / ps), seg, ps
 end
 
 function process(key, env)
@@ -1747,7 +1827,14 @@ function process(key, env)
   -- tail (macOS, iPad, FaZe, McDonald's). flush() would top those codes out as
   -- Chinese (mac → 百鍊, then OS). A 1–2 code that is not being tracked (vd)
   -- is the same signal: commit the letters, do not let the speller top them out.
-  if plain and kc >= 0x41 and kc <= 0x5a then
+  local cap = plain and typed_capital(key) or nil
+  if cap then
+    -- 2-letter Sucheng + capital: wait one key. Lowercase continues as camelCase
+    -- (myVar, toString); another capital still tops out (vdAPI → 好API).
+    if S.tracking and #S.raw == 2 and not env.names[S.raw] then
+      env.camel_raw, env.camel_cap = S.raw, cap
+      return kAccepted
+    end
     -- Keep 1-letter camelCase (iPhone/eSIM/xAI), 3+ letter runs (macOS), and
     -- listed 2-letter names in Latin; 2-letter Sucheng codes (vd + API -> 好API)
     -- still top out as Chinese.
@@ -1760,6 +1847,39 @@ function process(key, env)
     if input:match("^[a-z]+$") and #input == 1 then
       commit_word(env, ctx, input)
       return kNoop
+    end
+  end
+
+  -- Trailing digits stay in the Latin token (gpt4, utf8, sha256, mp3) instead of
+  -- selecting a Chinese candidate. A 3-letter Chinese phrase (ofc2 → 無錯) and
+  -- a 1–2 letter Sucheng code (vd1) still select.
+  if plain and S.tracking and S.raw ~= "" and kc >= 0x30 and kc <= 0x39 then
+    local digit = string.char(kc)
+    local nxt = S.raw .. digit
+    local named = env.names[nxt] or env.name_prefix[nxt]
+    local english = #S.raw >= 3 and not chinese_held(ctx)
+      and ((space_allowed(env, S.raw) and space_text(env, S.raw))
+        or unknown_space_ok(env, ctx))
+    if named or english then
+      local shown = env.names[nxt]
+      if not shown then
+        local stem = S.raw
+        if #S.raw >= 3 and space_allowed(env, S.raw) and not chinese_held(ctx) then
+          stem = space_text(env, S.raw) or S.raw
+        end
+        shown = stem .. digit
+      end
+      return hold_latin(env, ctx, shown:sub(1, #shown - 1), digit, shown)
+    end
+  end
+
+  -- Invalid 2-letter Quick codes (zz sz tz xz) have no candidates. Space must
+  -- commit the letters plus a space, not eat the space as a no-op page key.
+  if plain and repr == "space" and not ctx:has_menu() then
+    local raw = (S.tracking and S.raw ~= "" and S.raw) or input
+    if type(raw) == "string" and raw:match("^[a-z][a-z]$") then
+      commit_word(env, ctx, raw .. " ")
+      return kAccepted
     end
   end
 
@@ -1781,20 +1901,33 @@ function process(key, env)
       return kAccepted
     end
   end
-  -- A hyphen after a word that Space would commit as English joins words
-  -- (tool-calling, e-mail): the word and an ASCII "-" go out, the next letters
-  -- start a new run. Same safety rule as Space. english/hyphen: off = v0.5.2.
-  if plain and kc == 0x2d and env.hyphen ~= "off" then
+  -- A hyphen during a tracked run joins a Latin token (e-mail, x-ray, hard-coded).
+  -- On page 0, key_binder's minus → Page_Up is a no-op that used to swallow '-'.
+  -- On a later page, and only when this is not an English join, '-' still pages.
+  if plain and kc == 0x2d and env.hyphen ~= "off" and S.raw ~= "" then
     local text = nil
-    if space_allowed(env, S.raw) and #S.raw > 2 and not chinese_held(ctx) then
+    if space_allowed(env, S.raw) and not chinese_held(ctx) then
       text = space_text(env, S.raw)
     end
     if not text and unknown_space_ok(env, ctx) then
       text = S.raw
     end
-    if text then
-      return hold_latin(env, ctx, text, "-", text .. "-")
+    local page = menu_page(env, ctx)
+    if text or page == 0 or not ctx:has_menu() then
+      return hold_latin(env, ctx, text or S.raw, "-", (text or S.raw) .. "-")
     end
+    return kNoop
+  end
+  -- Underscore stays inside one identifier (user_id, my_var, is_valid).
+  if plain and kc == 0x5f and S.raw ~= "" then
+    local text = nil
+    if space_allowed(env, S.raw) and not chinese_held(ctx) then
+      text = space_text(env, S.raw)
+    end
+    if not text and unknown_space_ok(env, ctx) then
+      text = S.raw
+    end
+    return hold_latin(env, ctx, text or S.raw, "_", (text or S.raw) .. "_")
   end
   -- 0.1.1: an apostrophe after a contraction stem waits for the next key (don't it's we're)
   if plain and kc == 0x27 and APOS_STEM[S.raw] and not chinese_held(ctx) then
@@ -1805,6 +1938,14 @@ function process(key, env)
   -- v0.5.9: ] / } (」 』) end a word like , and . ([1 nudification ]1 typed 乙寸灼曾芍乞); keycode
   -- so Shift+bracketright (Linux / macOS) and Weasel's braceright both match
   -- 0.1.1: Enter ? ! : ; ) too (hello Enter, /model Enter, thanks?); Enter commits with no newline, like Chinese
+  -- 2-letter names (gg, gl, wp) must not steal Space when the Quick code has
+  -- another page. Left Shift still commits the English form.
+  if plain and repr == "space" and #S.raw == 2 and env.names[S.raw] and ctx:has_menu() then
+    local _, seg, ps = menu_page(env, ctx)
+    if seg and seg:get_candidate_at(ps) then
+      return kNoop
+    end
+  end
   -- Once this is an English word, every typed symbol is ASCII. Dot/hyphen/
   -- contraction continuation rules above still run first; Chinese menus still
   -- retain their number/Space/arrow/equal bindings.

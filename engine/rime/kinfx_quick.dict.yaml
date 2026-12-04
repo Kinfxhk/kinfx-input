@@ -574,6 +574,7 @@ columns:
 䐭	bb	0
 䝼	bb	0
 𥋘	bb	0
+𥌎	bb	1
 貝	bc	10010
 具	bc	14309
 冥	bc	7158
@@ -788,6 +789,7 @@ columns:
 𦡞	bf	0
 𦦨	bf	0
 䏡	bf	1
+為	bf	0
 肚	bg	95171
 眶	bg	6520
 睦	bg	4920
@@ -966,6 +968,7 @@ columns:
 髅	bj	0
 𦠜	bj	0
 贱	bj	0
+𥍉	bj	1
 奚	bk	5382
 朕	bk	7712
 胭	bk	3312
@@ -4559,6 +4562,7 @@ columns:
 𣶺	em	0
 𣿫	em	0
 涶	em	1626
+清	em	0
 汀	en	6318
 汽	en	1594
 沆	en	2898
@@ -5550,6 +5554,7 @@ columns:
 灼	fm	3082
 熻	fm	2772
 粣	fm	1632
+精	fm	0
 判	fn	10398
 炕	fn	4914
 削	fn	7909
@@ -6900,6 +6905,7 @@ columns:
 𥱥	hd	0
 秫	hd	3144
 𣘼	hd	0
+𥠥	hd	1
 反	he	99934
 役	he	1440
 彼	he	2941
@@ -7098,6 +7104,7 @@ columns:
 𩿞	hf	0
 灬	hf	5040
 䴈	hf	5
+𤆬	hf	1
 壬	hg	4752
 牡	hg	4542
 往	hg	118938
@@ -7527,6 +7534,7 @@ columns:
 𠒒	hl	0
 𥤃	hl	0
 𨛘	hl	0
+即	hl	0
 氐	hm	1133
 生	hm	313069
 征	hm	2035
@@ -7934,6 +7942,7 @@ columns:
 觕	hq	1590
 觷	hq	1440
 𦘦	hq	0
+𥯤	hq	1
 各	hr	67291
 向	hr	1821261
 后	hr	35336
@@ -8049,6 +8058,7 @@ columns:
 䫿	hr	0
 䭲	hr	0
 舙	hr	2178
+稿	hr	0
 戶	hs	13671
 乍	hs	0
 彷	hs	4183
@@ -8262,6 +8272,7 @@ columns:
 𥝲	hu	0
 𩖞	hu	0
 龜	hu	105501
+既	hu	0
 委	hv	11115
 很	hv	431943
 裊	hv	4104
@@ -8621,6 +8632,7 @@ columns:
 鳸	if	1578
 鵳	if	1164
 焈	if	1140
+爲	if	0
 社	ig	22573
 准	ig	146768
 庭	ig	12101
@@ -8654,6 +8666,7 @@ columns:
 垐	ig	2040
 𤨣	ig	0
 雇	ig	3942
+𥚃	ig	1
 戊	ih	5250
 祕	ih	14109
 參	ih	3946
@@ -8836,6 +8849,7 @@ columns:
 闸	il	0
 冲	il	1395
 凁	il	1122
+所	il	0
 式	im	93420
 戌	im	4476
 底	im	170147
@@ -9127,6 +9141,7 @@ columns:
 闩	is	0
 门	is	0
 房	is	459508
+戶	is	0
 弁	it	3732
 戒	it	7825
 盛	it	56708
@@ -9802,6 +9817,7 @@ columns:
 宑	jt	0
 䀄	jt	0
 𨋢	jt	84
+奔	jt	0
 七	ju	175421
 克	ju	9302
 完	ju	2360402
@@ -10072,6 +10088,7 @@ columns:
 癁	ke	1854
 轰	ke	0
 辍	ke	0
+𤜯	ke	1
 灰	kf	62900
 狄	kf	7560
 奈	kf	3911
@@ -12102,6 +12119,7 @@ columns:
 𤨩	mg	0
 𤩏	mg	0
 𥕛	mg	0
+𥚃	mg	0
 牙	mh	212265
 形	mh	75354
 珍	mh	12810
@@ -12640,6 +12658,7 @@ columns:
 砙	mn	0
 𤦍	mn	0
 𩃥	mn	0
+瓦	mn	0
 仄	mo	5064
 巫	mo	8359
 玖	mo	1483
@@ -13664,6 +13683,7 @@ columns:
 鲹	nh	0
 𢞵	nh	0
 𨹥	nh	0
+解	nh	0
 夕	ni	8448
 弘	ni	9306
 多	ni	3563544
@@ -14069,6 +14089,7 @@ columns:
 憨	np	4021
 聼	np	3726
 𢦀	np	0
+𩠈	np	1
 舛	nq	4002
 甬	nq	4452
 建	nq	12541
@@ -14505,6 +14526,7 @@ columns:
 䬬	ob	0
 𠉴	ob	0
 𣫺	ob	0
+肉	ob	0
 兵	oc	51724
 供	oc	11451
 俱	oc	10701
@@ -14755,6 +14777,7 @@ columns:
 𠏵	of	0
 镲	of	0
 𩿞	of	0
+𩟔	of	1
 仕	og	3296
 任	og	62112
 全	og	137134
@@ -16210,6 +16233,7 @@ columns:
 匀	pm	1775
 勺	pm	1602
 慃	pm	1314
+情	pm	0
 刎	pn	3168
 刨	pn	10341
 怫	pn	2754
@@ -16239,6 +16263,7 @@ columns:
 输	pn	0
 𢖯	pn	0
 𢖾	pn	0
+夠	pn	0
 愜	po	966
 疑	po	6064
 忺	po	1932
@@ -16557,6 +16582,7 @@ columns:
 撸	qa	0
 𢰦	qa	0
 𢵧	qa	1
+𢵄	qa	1
 青	qb	43410
 捎	qb	2641
 捕	qb	2912
@@ -17066,6 +17092,7 @@ columns:
 挧	qm	1872
 骜	qm	0
 鳌	qm	0
+青	qm	0
 打	qn	2453515
 抗	qn	9265
 抒	qn	4452
@@ -17269,6 +17296,7 @@ columns:
 耱	qr	2700
 謷	qr	1794
 嗸	qr	1482
+搞	qr	0
 扔	qs	59473
 拒	qs	5549
 拋	qs	34062
@@ -17616,6 +17644,7 @@ columns:
 𡁻	rb	1
 𡃴	rb	0
 𨃴	rb	0
+𠻗	rb	1
 只	rc	1934115
 叭	rc	4326
 哄	rc	43002
@@ -18354,6 +18383,7 @@ columns:
 𠻹	rp	1
 𡀝	rp	0
 𡄯	rp	0
+𠹌	rp	1
 咩	rq	9091005
 躂	rq	5865
 吽	rq	3235
@@ -20599,6 +20629,7 @@ columns:
 ⺶	tq	0
 𦎾	tq	0
 羋	tq	3456
+𢺋	tq	1
 苛	tr	1214
 苦	tr	42810
 茄	tr	29570
@@ -20782,6 +20813,7 @@ columns:
 𦼦	tt	0
 𧂯	tt	0
 𧄧	tt	0
+並	tt	0
 羌	tu	4830
 芭	tu	3150
 巷	tu	11414
@@ -22206,6 +22238,7 @@ columns:
 缅	vl	0
 㚹	vl	0
 𡜼	vl	0
+姊	vl	0
 姐	vm	391221
 姓	vm	41734
 紅	vm	191879
@@ -23229,6 +23262,7 @@ columns:
 澛	xa	0
 诣	xa	0
 鴲	xa	0
+𨑨	xa	0
 ⺆	xb	0
 ⺝	xb	0
 ⺥	xb	0
@@ -23331,6 +23365,7 @@ columns:
 颎	xb	0
 颜	xb	0
 鲡	xb	0
+𥌎	xb	0
 貢	xc	18874
 橫	xc	12336
 龔	xc	9636
@@ -24804,6 +24839,7 @@ columns:
 譛	ya	1686
 𧪽	ya	0
 𧬘	ya	0
+𨑨	ya	1
 市	yb	47532
 肓	yb	1039
 育	yb	4335
@@ -24885,6 +24921,8 @@ columns:
 髙	yb	3366
 譳	yb	1914
 𣫺	yb	0
+高	yb	0
+過	yb	0
 六	yc	292004
 亦	yc	1414578
 貞	yc	32983
@@ -25485,6 +25523,7 @@ columns:
 譳	yl	0
 𠨑	yl	0
 鼑	yl	2172
+齊	yl	0
 上	ym	3535771
 止	ym	90803
 些	ym	37551
@@ -25562,6 +25601,7 @@ columns:
 𧥺	ym	0
 𧫴	ym	0
 𨒂	ym	0
+請	ym	0
 亢	yn	4836
 亨	yn	2505
 迄	yn	3714
@@ -26062,6 +26102,7 @@ columns:
 𨕬	yu	0
 詤	yu	3030
 旈	yu	2274
+齒	yu	0
 亡	yv	5945
 妄	yv	1376
 衣	yv	54506
@@ -26252,6 +26293,46 @@ columns:
 ‵	zx	0
 ︱	zx	0
 ︾	zx	0
+，	zx	0
+。	zx	0
+、	zx	0
+；	zx	0
+：	zx	0
+？	zx	0
+！	zx	0
+…	zx	0
+—	zx	0
+～	zx	0
+（	zx	0
+）	zx	0
+「	zx	0
+」	zx	0
+『	zx	0
+』	zx	0
+【	zx	0
+】	zx	0
+《	zx	0
+》	zx	0
+·	zx	0
+○	zx	0
+●	zx	0
+□	zx	0
+■	zx	0
+→	zx	0
+←	zx	0
+↑	zx	0
+↓	zx	0
+×	zx	0
+÷	zx	0
+＋	zx	0
+－	zx	0
+＝	zx	0
+°	zx	0
+℃	zx	0
+©	zx	0
+®	zx	0
+※	zx	0
+〇	zx	0
 —	zy	0
 ′	zy	0
 〈	zy	0
