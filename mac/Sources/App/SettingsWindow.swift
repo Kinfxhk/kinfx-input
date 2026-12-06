@@ -36,7 +36,7 @@ final class SettingsWindow: NSWindow {
     status.textColor = .secondaryLabelColor
     refreshStatus()
     settingsObserver = NotificationCenter.default.addObserver(
-      forName: Engine.settingsStateChanged, object: nil, queue: nil) { [weak self] note in
+      forName: Engine.settingsStateChanged, object: nil, queue: .main) { [weak self] note in
       guard let self = self, (note.object as? Engine) === self.engine else { return }
       self.refreshStatus()
     }

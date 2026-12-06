@@ -76,6 +76,7 @@ app)
   # and had drifted to 0.1.5 while app-info.json said 0.1.10.
   APP_VER=$(python3 -c "import json;print(json.load(open('$ROOT/app-info.json'))['version'])")
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VER" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VER" "$APP/Contents/Info.plist"
   swift tools/make-icon.swift "$APP/Contents/Resources/KINFX.tiff"
   ENT=Resources/KINFXInput-$FLAVOR.entitlements
   [[ -f $ENT ]] || { echo "unknown flavor $FLAVOR" >&2; exit 2; }
@@ -98,7 +99,7 @@ pkg)
   OUT=$B/KINFX-Input-$VER-macOS.pkg
   # Component installs relative to the chosen domain; distribution.xml allows only the
   # current user's home, so the app lands in ~/Library/Input Methods without admin.
-  pkgbuild --root "$P" --identifier hk.kinfx.inputmethod.KINFXInput.pkg --version "$VER"     --install-location "Library/Input Methods" --scripts Resources/pkg-scripts "$B/KINFXInput-component.pkg"
+  pkgbuild --root "$P" --component-plist Resources/component.plist --identifier hk.kinfx.inputmethod.KINFXInput.pkg --version "$VER" --install-location "Library/Input Methods" --scripts Resources/pkg-scripts "$B/KINFXInput-component.pkg"
   PRODOPTS=(--distribution Resources/distribution.xml --package-path "$B")
   [[ -n ${PKG_SIGN_ID:-} ]] && PRODOPTS+=(--sign "$PKG_SIGN_ID")
   productbuild "${PRODOPTS[@]}" "$OUT"

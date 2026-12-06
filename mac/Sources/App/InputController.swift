@@ -9,6 +9,7 @@ final class KINFXInputController: IMKInputController {
   /// composition by the time focus leaves (macOS can clear the marked text first),
   /// so an unfinished English run is not silently dropped on blur.
   private var pendingLetters: String = ""
+  private var hasMarked = false
   private var chord = ModifierChord()
   private var leftShift = LeftShiftTracker()
   private weak var candidateClient: AnyObject?
@@ -168,18 +169,35 @@ final class KINFXInputController: IMKInputController {
     return handled
   }
 
+  private func cancelLeftShift() {
+    if leftShift.cancel() {
+      let release = ShiftEnglish.leftShift(down: false)
+      _ = engine.key(session, release.0, release.1)
+    }
+  }
+
+  private func setMarked(_ client: IMKTextInput, _ text: String, cursor: Int) {
+    let attrs = mark(forStyle: kTSMHiliteSelectedRawText, at: NSRange(location: 0, length: 0)) as? [NSAttributedString.Key: Any] ?? [:]
+    let pre = NSAttributedString(string: text, attributes: attrs)
+    client.setMarkedText(pre, selectionRange: NSRange(location: cursor, length: 0),
+                         replacementRange: NSRange(location: NSNotFound, length: 0))
+    hasMarked = !text.isEmpty
+  }
+
   private func pickCandidate(_ index: Int) {
     guard AppDelegate.panel.owns(ObjectIdentifier(self)),
-          session != 0, engine.alive(session),
-          let client = candidateClient as? IMKTextInput else { return }
-    guard engine.selectCandidate(session, index) else { return }
+          session != 0, engine.alive(session) else { return }
+    cancelLeftShift()
+    guard let client = (candidateClient as? IMKTextInput) ?? self.client(),
+          engine.selectCandidate(session, index) else { return }
     update(client)
   }
 
   private func pageCandidates(_ down: Bool) {
     guard AppDelegate.panel.owns(ObjectIdentifier(self)),
-          session != 0, engine.alive(session),
-          let client = candidateClient as? IMKTextInput else { return }
+          session != 0, engine.alive(session) else { return }
+    cancelLeftShift()
+    guard let client = (candidateClient as? IMKTextInput) ?? self.client() else { return }
     // XK_Page_Up / XK_Page_Down. Same keys the keyboard pager already sends.
     _ = engine.key(session, down ? 0xff56 : 0xff55, 0)
     update(client)
@@ -195,10 +213,9 @@ final class KINFXInputController: IMKInputController {
     let letters = view.preedit.trimmingCharacters(in: .whitespaces)
     pendingLetters = (1...8).contains(letters.count) && letters.allSatisfy { $0.isASCII && $0.isLetter } ? letters : ""
     if !view.candidates.isEmpty { Trace.log("  view page=\(view.pageSize) n=\(view.candidates.count) layout=\(engine.settings["candidate_layout"] ?? "vertical")") }
-    let attrs = mark(forStyle: kTSMHiliteSelectedRawText, at: NSRange(location: 0, length: 0)) as? [NSAttributedString.Key: Any] ?? [:]
-    let pre = NSAttributedString(string: view.preedit, attributes: attrs)
-    client.setMarkedText(pre, selectionRange: NSRange(location: view.cursorUTF16, length: 0),
-                         replacementRange: NSRange(location: NSNotFound, length: 0))
+    if !view.preedit.isEmpty || hasMarked {
+      setMarked(client, view.preedit, cursor: view.preedit.isEmpty ? 0 : view.cursorUTF16)
+    }
     if view.candidates.isEmpty {
       candidateClient = nil
       AppDelegate.panel.hide(owner: ObjectIdentifier(self))
@@ -208,7 +225,7 @@ final class KINFXInputController: IMKInputController {
       client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
       AppDelegate.panel.show(view, below: rect, vertical: engine.settings["candidate_layout"] != "horizontal",
                              owner: ObjectIdentifier(self), refreshCaret: { [weak self] in
-        guard let client = self?.candidateClient as? IMKTextInput else { return nil }
+        guard let client = (self?.candidateClient as? IMKTextInput) ?? self?.client() else { return nil }
         var rect = NSRect.zero
         client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
         return rect
@@ -227,10 +244,7 @@ final class KINFXInputController: IMKInputController {
 
   private func blur(_ client: IMKTextInput) {
     candidateClient = nil
-    if leftShift.cancel() {
-      let release = ShiftEnglish.leftShift(down: false)
-      _ = engine.key(session, release.0, release.1)
-    }
+    cancelLeftShift()
     chord.reset()
     let committed = engine.blur(session) ?? ""
     // The engine keeps the run normally; if focus loss already cleared it, fall back
@@ -241,6 +255,9 @@ final class KINFXInputController: IMKInputController {
     if !text.isEmpty {
       client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
+    if hasMarked {
+      setMarked(client, "", cursor: 0)
+    }
     AppDelegate.panel.hide(owner: ObjectIdentifier(self))
   }
 
@@ -248,14 +265,16 @@ final class KINFXInputController: IMKInputController {
     Trace.log("activateServer \(String(describing: sender))")
     leftShift.reset()
     chord.reset()
+    lastMods = []
     super.activateServer(sender)
     engine.reloadIfSettingsChanged()
   }
 
   override func deactivateServer(_ sender: Any!) {
     candidateClient = nil
+    lastMods = []
     if session != 0, let client = sender as? IMKTextInput { blur(client) }
-    else { _ = leftShift.cancel(); chord.reset() }
+    else { _ = leftShift.cancel(); chord.reset(); hasMarked = false }
     AppDelegate.panel.hide(owner: ObjectIdentifier(self))
     super.deactivateServer(sender)
   }

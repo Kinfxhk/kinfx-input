@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   static var server: IMKServer?
   static let panel = CandidatePanel()
   var settingsWindow: SettingsWindow?
+  private var lockFd: Int32 = -1
 
   func applicationDidFinishLaunching(_ n: Notification) {
     if CommandLine.arguments.contains("--register") {  // pkg postinstall
@@ -29,9 +30,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     Trace.dir = support + "/log"
     Trace.log("launch args=\(CommandLine.arguments) support=\(support)")
 
-    if CommandLine.arguments.contains("--settings") || anotherInstanceRunning() {
+    if CommandLine.arguments.contains("--settings") {
       // Settings only: write settings.json; the running input method rebuilds on its
-      // next activation. Never run a second librime on the same user dir.
+      // next activation. Never run a second librime on the same user dir, and never
+      // take the server lock.
+      showSettings()
+      return
+    }
+    if !acquireServerLock(supportDir: support) {
+      // Another live input method server already holds the lock: open settings only.
       showSettings()
       return
     }
@@ -41,10 +48,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     Trace.log("server \(name) -> \(AppDelegate.server == nil ? "FAILED" : "ok"), engine started=\(AppDelegate.engine.started)")
   }
 
-  private func anotherInstanceRunning() -> Bool {
-    let me = ProcessInfo.processInfo.processIdentifier
-    return NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-      .contains { $0.processIdentifier != me }
+  /// Acquires an exclusive non-blocking flock on `userDir/server.lock` for the
+  /// lifetime of the server process so a `--settings` window never blocks IMK startup.
+  private func acquireServerLock(supportDir: String) -> Bool {
+    try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true)
+    let fd = open(supportDir + "/server.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    guard fd >= 0 else {
+      Trace.log("server.lock open failed errno=\(errno)")
+      return false
+    }
+    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+      if errno == EINTR { continue }
+      Trace.log("server.lock busy errno=\(errno)")
+      close(fd)
+      return false
+    }
+    lockFd = fd
+    return true
   }
 
   @objc func showSettings() {

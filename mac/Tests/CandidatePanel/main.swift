@@ -90,6 +90,14 @@ let right = NSRect(x: 0, y: 0, width: 1920, height: 1049)
 check(CandidatePanelGeometry.screen(for: NSRect(x: -500, y: 40, width: 0, height: 22), in: [right, left]) == left, "selects negative-origin display without main-screen fallback")
 check(CandidatePanelGeometry.screen(for: NSRect(x: -3, y: 40, width: 20, height: 22), in: [left, right]) == right, "monitor seam chooses greatest caret intersection")
 check(CandidatePanelGeometry.screen(for: NSRect(x: 0, y: 40, width: 0, height: 22), in: [left, right]) == right, "zero-width caret at monitor seam is valid")
+let rightEdgeCaret = NSRect(x: right.maxX, y: 40, width: 0, height: 22)
+check(CandidatePanelGeometry.screen(for: rightEdgeCaret, in: [left, right]) == right, "zero-width caret at outer right edge selects right screen")
+if let edgeFrame = CandidatePanelGeometry.frame(caret: rightEdgeCaret, size: NSSize(width: 200, height: 120), screen: right) {
+  check(right.contains(edgeFrame), "outer right-edge caret places panel inside right screen")
+} else {
+  check(false, "outer right-edge caret places panel")
+}
+check(CandidatePanelGeometry.screen(for: NSRect(x: 0, y: -100, width: 0, height: 22), in: [left, right]) == nil, "zero-width caret at seam below right screen does not match left maxX")
 var propertyCases = 0, propertyViolations = 0, propertyPlaced = 0
 for screen in [left, right, NSRect(x: -900, y: -800, width: 800, height: 600)] {
   for col in 0...20 {
@@ -225,10 +233,24 @@ paged.isLastPage = false
 paged.highlighted = 0
 panel.show(paged, below: caret, vertical: true)
 if let window = app.windows.first(where: { $0.isVisible }) {
-  let labels = window.contentView!.subviews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+  let content = window.contentView!
+  let fields = content.subviews.compactMap { $0 as? NSTextField }
+  let labels = fields.map(\.stringValue)
   check(labels.contains("第 2 頁"), "multi-page footer shows the page number")
   check(labels.contains("◀") && labels.contains("▶"), "multi-page footer shows page buttons")
   check(window.styleMask.contains(.nonactivatingPanel), "page footer stays on a nonactivating panel")
+  if let firstCand = fields.first(where: { $0.stringValue == "好" }) {
+    let pt = content.convert(NSPoint(x: firstCand.frame.midX, y: firstCand.frame.midY), to: content.superview)
+    let front = content.hitTest(pt)
+    check(front != nil && !(front is NSTextField) && front?.toolTip == "好", "candidate ClickTarget carries row tooltip")
+  } else { check(false, "candidate label present for tooltip check") }
+  if let prev = fields.first(where: { $0.stringValue == "◀" }),
+     let next = fields.first(where: { $0.stringValue == "▶" }) {
+    let prevFront = content.hitTest(content.convert(NSPoint(x: prev.frame.midX, y: prev.frame.midY), to: content.superview))
+    let nextFront = content.hitTest(content.convert(NSPoint(x: next.frame.midX, y: next.frame.midY), to: content.superview))
+    check(prevFront != nil && !(prevFront is NSTextField) && prevFront?.toolTip == "上一頁", "previous-page ClickTarget carries tooltip")
+    check(nextFront != nil && !(nextFront is NSTextField) && nextFront?.toolTip == "下一頁", "next-page ClickTarget carries tooltip")
+  } else { check(false, "pager buttons present for tooltip check") }
 } else { check(false, "paged footer visible") }
 var firstPage = paged
 firstPage.pageNo = 0
@@ -254,6 +276,19 @@ if let window = app.windows.first(where: { $0.isVisible }) {
   check(!labels.contains { $0.contains("頁") }, "single page hides the pagination footer")
 } else { check(false, "single-page fixture visible") }
 panel.hide()
+var delayedCaret = NSRect.zero
+panel.show(movingView, below: delayedCaret, vertical: true, owner: ObjectIdentifier(ownerA), refreshCaret: { delayedCaret })
+check(!app.windows.contains { $0.isVisible }, "initially unplaceable caret keeps panel hidden")
+delayedCaret = caret
+RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+check(app.windows.contains { $0.isVisible }, "armed refreshTimer shows panel once caret becomes valid")
+panel.hide(owner: ObjectIdentifier(ownerA))
+delayedCaret = .zero
+panel.show(movingView, below: delayedCaret, vertical: true, owner: ObjectIdentifier(ownerA), refreshCaret: { delayedCaret })
+panel.hide(owner: ObjectIdentifier(ownerA))
+delayedCaret = caret
+RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+check(!app.windows.contains { $0.isVisible }, "owner hide cancels pending unplaceable refreshTimer")
 check(NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore, "frontmost PID unchanged")
 print("CANDIDATE_PANEL checks=\(checks) failures=\(failures)")
 exit(failures == 0 ? 0 : 1)

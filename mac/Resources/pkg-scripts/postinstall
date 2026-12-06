@@ -3,11 +3,27 @@
 # (~/Library/Input Methods, no administrator password), so this runs as that user.
 # It registers and enables the input method; the user never edits a file.
 set -u
-APP="$HOME/Library/Input Methods/KINFX Input.app"
+APP=""
+if [[ -n "${2:-}" ]]; then
+  DEST="${2%/}"
+  if [[ -d "$DEST/KINFX Input.app" ]]; then
+    APP="$DEST/KINFX Input.app"
+  elif [[ -d "$DEST/Library/Input Methods/KINFX Input.app" ]]; then
+    APP="$DEST/Library/Input Methods/KINFX Input.app"
+  fi
+fi
+if [[ -z "$APP" ]]; then
+  APP="$HOME/Library/Input Methods/KINFX Input.app"
+fi
+BIN="$APP/Contents/MacOS/KINFXInput"
 ID=hk.kinfx.inputmethod.KINFXInput
 MODE=$ID.Hant
-pkill -f "Input Methods/KINFX Input.app/Contents/MacOS/KINFXInput" || true
-"$APP/Contents/MacOS/KINFXInput" --register || true
+while read -r pid cmd; do
+  if [[ "$cmd" == "$BIN" ]]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+done < <(ps -axo pid=,comm= 2>/dev/null || true)
+"$BIN" --register || true
 # macOS 26+ ignores TISEnableInputSource for builds without a Developer ID: add the
 # two entries a manual "+" in System Settings would add, once.
 for pair in "com.apple.HIToolbox AppleEnabledInputSources" "com.apple.inputsources AppleEnabledThirdPartyInputSources"; do

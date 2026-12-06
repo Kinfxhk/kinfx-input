@@ -47,14 +47,23 @@ final class CandidatePanel {
     window.isVisible && currentOwner == owner
   }
 
-  // A long horizontal row falls back to vertical; each shortcut has its own
-  // nontruncated label. Only candidate text is ellipsized, never its index.
-  func show(_ v: RimeView, below caret: NSRect, vertical: Bool,
-            owner: ObjectIdentifier? = nil, refreshCaret: (() -> NSRect?)? = nil,
-            onSelect: ((Int) -> Void)? = nil, onPage: ((Bool) -> Void)? = nil) {
+  private struct Layout {
+    let frame: NSRect
+    let size: NSSize
+    let texts: [String]
+    let useVertical: Bool
+    let rowHeight: CGFloat
+    let indexWidth: CGFloat
+    let widths: [CGFloat]
+    let showPager: Bool
+    let pageLabel: String
+    let pageLabelWidth: CGFloat
+  }
+
+  private func layout(for v: RimeView, caret: NSRect, vertical: Bool) -> Layout? {
     guard !v.candidates.isEmpty,
           let screen = CandidatePanelGeometry.screen(for: caret, in: NSScreen.screens.map(\.visibleFrame)) else {
-      hide(owner: owner); return
+      return nil
     }
     let texts = v.candidates.map { candidate in
       (candidate.text + candidate.comment).replacingOccurrences(of: "\r\n", with: "↵")
@@ -77,15 +86,53 @@ final class CandidatePanel {
                       height: (useVertical ? CGFloat(texts.count) : 1) * rowHeight + 10 + pagerExtra)
     guard size.width > indexWidth + 28,
           let frame = CandidatePanelGeometry.frame(caret: caret, size: size, screen: screen) else {
+      return nil
+    }
+    return Layout(frame: frame, size: size, texts: texts, useVertical: useVertical, rowHeight: rowHeight,
+                  indexWidth: indexWidth, widths: widths, showPager: showPager,
+                  pageLabel: pageLabel, pageLabelWidth: pageLabelWidth)
+  }
+
+  // A long horizontal row falls back to vertical; each shortcut has its own
+  // nontruncated label. Only candidate text is ellipsized, never its index.
+  func show(_ v: RimeView, below caret: NSRect, vertical: Bool,
+            owner: ObjectIdentifier? = nil, refreshCaret: (() -> NSRect?)? = nil,
+            onSelect: ((Int) -> Void)? = nil, onPage: ((Bool) -> Void)? = nil) {
+    guard !v.candidates.isEmpty else {
       hide(owner: owner); return
     }
+    guard let layout = layout(for: v, caret: caret, vertical: vertical) else {
+      if let owner = owner, let current = currentOwner, owner != current { return }
+      hide(owner: owner)
+      if let refreshCaret = refreshCaret {
+        currentOwner = owner
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+          guard let self = self, self.refreshTimer === timer else { return }
+          let updated = refreshCaret()
+          guard self.refreshTimer === timer else { return }
+          guard let updated = updated,
+                self.layout(for: v, caret: updated, vertical: vertical) != nil else { return }
+          self.show(v, below: updated, vertical: vertical, owner: owner,
+                    refreshCaret: refreshCaret, onSelect: onSelect, onPage: onPage)
+        }
+        timer.tolerance = 0.025
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+      }
+      return
+    }
+    let size = layout.size
+    let useVertical = layout.useVertical
+    let rowHeight = layout.rowHeight
+    let indexWidth = layout.indexWidth
+    let pagerExtra: CGFloat = layout.showPager ? rowHeight + 8 : 0
     self.onSelect = onSelect
     self.onPage = onPage
     let content = NSView(frame: NSRect(origin: .zero, size: size))
     var x: CGFloat = 8
-    for (i, text) in texts.enumerated() {
+    for (i, text) in layout.texts.enumerated() {
       let y = useVertical ? size.height - 5 - CGFloat(i + 1) * rowHeight : 5 + pagerExtra
-      let width = useVertical ? size.width - 16 : widths[i]
+      let width = useVertical ? size.width - 16 : layout.widths[i]
       let index = NSTextField(labelWithString: "\(i + 1).")
       index.font = font
       index.textColor = .secondaryLabelColor
@@ -95,23 +142,27 @@ final class CandidatePanel {
       label.textColor = i == v.highlighted ? .controlAccentColor : .labelColor
       label.lineBreakMode = .byTruncatingTail
       label.maximumNumberOfLines = 1
-      label.toolTip = v.candidates[i].text + v.candidates[i].comment
+      let tip = v.candidates[i].text + v.candidates[i].comment
+      label.toolTip = tip
       label.frame = NSRect(x: x + indexWidth, y: y, width: width - indexWidth, height: rowHeight)
       content.addSubview(index)
       content.addSubview(label)
       let select = onSelect
       let row = ClickTarget(frame: NSRect(x: useVertical ? 0 : max(0, x - 4), y: y,
                                           width: useVertical ? size.width : width + 8, height: rowHeight))
+      row.toolTip = tip
       row.action = { select?(i) }
       content.addSubview(row)
       if !useVertical { x += width }
     }
-    if showPager { addPager(pageLabel, labelWidth: pageLabelWidth, activePrev: v.pageNo > 0,
-                            activeNext: !v.isLastPage, width: size.width, rowHeight: rowHeight, to: content) }
+    if layout.showPager {
+      addPager(layout.pageLabel, labelWidth: layout.pageLabelWidth, activePrev: v.pageNo > 0,
+               activeNext: !v.isLastPage, width: size.width, rowHeight: rowHeight, to: content)
+    }
     currentOwner = owner
     window.ignoresMouseEvents = false
     window.contentView = content
-    window.setFrame(frame, display: true)
+    window.setFrame(layout.frame, display: true)
     window.orderFront(nil)
     refreshTimer?.invalidate()
     refreshTimer = nil
@@ -168,16 +219,18 @@ final class CandidatePanel {
   }
 
   private func addArrow(_ title: String, frame: NSRect, enabled: Bool, down: Bool, to content: NSView) {
+    let tip = down ? "下一頁" : "上一頁"
     let label = NSTextField(labelWithString: title)
     label.font = font
     label.alignment = .center
     label.textColor = enabled ? .labelColor : .tertiaryLabelColor
     label.frame = frame
-    label.toolTip = down ? "下一頁" : "上一頁"
+    label.toolTip = tip
     content.addSubview(label)
     guard enabled else { return }
     let page = onPage
     let hit = ClickTarget(frame: frame)
+    hit.toolTip = tip
     hit.action = { page?(down) }
     content.addSubview(hit)
   }
