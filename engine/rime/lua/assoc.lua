@@ -117,16 +117,22 @@ local function assoc_active(ctx)
   return seg and seg:has_tag("kinfx_assoc") or false
 end
 
-local function close_assoc(ctx)
+local function close_assoc(env, ctx)
+  if env then
+    env.assoc_navigated = false
+  end
+  ctx:set_property("kinfx_assoc_code", "")
+  ctx:set_property("kinfx_assoc_rearm", "")
   local comp = ctx.composition
   if comp and not comp:empty() then
     local seg = comp:back()
     if seg and seg:has_tag("kinfx_assoc") then
-      comp:pop_back()
+      local prev = rearming
+      rearming = true
+      pcall(function() comp:pop_back() end)
+      rearming = prev
     end
   end
-  ctx:set_property("kinfx_assoc_code", "")
-  ctx:set_property("kinfx_assoc_rearm", "")
 end
 
 local function open_assoc(env, ctx, ch)
@@ -134,6 +140,7 @@ local function open_assoc(env, ctx, ch)
   -- composition. A zero-length placeholder is valid only after the native
   -- commit has cleared BOTH input and segments; otherwise caret_pos=0 would
   -- leave old segment ranges indexing an empty composition input.
+  env.assoc_navigated = false
   local comp = ctx.composition
   if (ctx.input or "") ~= "" or not comp or not comp:empty() then
     return false
@@ -218,6 +225,7 @@ local function processor_init(env)
   -- keyboard ordinary picks already open after confirming the selection.
   env.click_commit_conn = env.engine.context.commit_notifier:connect(function(ctx)
     if assoc_active(ctx) then
+      env.assoc_navigated = false
       ctx:set_property("kinfx_assoc_code", "")
       ctx:set_property("kinfx_assoc_rearm", "")
       return
@@ -264,6 +272,12 @@ local function processor_init(env)
     ctx.caret_pos = 0
     rearming = false
   end)
+  env.option_conn = env.engine.context.option_update_notifier:connect(function(ctx, name)
+    if name == "ascii_mode" then
+      env.clicked_char = nil
+      close_assoc(env, ctx)
+    end
+  end, 0)
 end
 
 local function processor_fini(env)
@@ -272,6 +286,9 @@ local function processor_fini(env)
   end
   if env.update_conn then
     env.update_conn:disconnect()
+  end
+  if env.option_conn then
+    env.option_conn:disconnect()
   end
 end
 
@@ -315,13 +332,13 @@ local function handle_pick(env, ctx, repr)
   return kAccepted
 end
 
-local function pick_assoc(ctx, seg, index)
+local function pick_assoc(env, ctx, seg, index)
   local cand = seg:get_candidate_at(index)
   if cand and cand.text then
     seg.selected_index = index
     ctx:confirm_current_selection()
   end
-  close_assoc(ctx)
+  close_assoc(env, ctx)
   return kAccepted
 end
 
@@ -348,13 +365,13 @@ local function handle_assoc(env, ctx, key, repr)
   local d = shift_slot(key, repr)
   if d then
     local start = page_start_of(seg, ps)
-    return pick_assoc(ctx, seg, start + d - 1)
+    return pick_assoc(env, ctx, seg, start + d - 1)
   end
 
   -- Plain digit (main row or keypad) types the digit and closes.
   local digit = repr:match("^([0-9])$") or repr:match("^KP_([0-9])$")
   if digit then
-    close_assoc(ctx)
+    close_assoc(env, ctx)
     env.engine:commit_text(digit)
     return kAccepted
   end
@@ -364,7 +381,7 @@ local function handle_assoc(env, ctx, key, repr)
   -- or Shift+digit could never pick.
   if repr == "Escape" or repr == "BackSpace" then
     env.assoc_navigated = false
-    close_assoc(ctx)
+    close_assoc(env, ctx)
     return kAccepted
   end
   -- Track explicit navigation inside association list so Return confirms
@@ -383,21 +400,21 @@ local function handle_assoc(env, ctx, key, repr)
     local moved = env.assoc_navigated or idx ~= start
     env.assoc_navigated = false
     if moved and idx >= 0 then
-      return pick_assoc(ctx, seg, idx)
+      return pick_assoc(env, ctx, seg, idx)
     end
-    close_assoc(ctx)
+    close_assoc(env, ctx)
     return kNoop
   end
 
   -- Letters close and start a new code.
   if repr:match("^[a-z]$") then
-    close_assoc(ctx)
+    close_assoc(env, ctx)
     return kNoop
   end
 
   -- Punctuation closes and types.
   if repr == "comma" or repr == "period" then
-    close_assoc(ctx)
+    close_assoc(env, ctx)
     return kNoop
   end
 

@@ -56,7 +56,8 @@ local function commit_text(env, text, ascii)
   -- select-and-space commit (abcd -> 明銖 + " ") carries no letter, so without
   -- the space in this class the global ShapeFormatter turns its trailing space
   -- into U+3000 under full_shape.
-  local wide = full_shape(env) and (ascii or (text and text:find("[A-Za-z ]")))
+  local wide = full_shape(env) and (ascii or (text and (text:find("[A-Za-z ]")
+    or (ctx:get_option("ascii_punct") and text:find("[!-/:-@%[-`{-~]")))))
   -- Internal formatter bypass is not a user navigation transaction (a native
   -- commit notifier can call this while its old association is still visible).
   local internal = env.width_internal
@@ -388,13 +389,19 @@ local function space_allowed(env, raw)
   return true
 end
 
+local function ascii_dot(env, ctx)
+  return ctx:get_option("ascii_punct")
+    or (env.ascii_punct_default and not full_shape(env))
+end
+
 local function commit_word(env, ctx, text)
   reset()
+  env.dot = nil
   S.guard = true
   ctx:clear()
   S.guard = false
   -- 。 is only the held-dot sentinel here, never final English punctuation.
-  if text then text = text:gsub("。", ".") end
+  if text and ascii_dot(env, ctx) then text = text:gsub("。", ".") end
   commit_text(env, text)
 end
 
@@ -440,6 +447,28 @@ for w in ("com net org io ai app dev co hk tw cn jp uk us me tv gg xyz info edu 
   for i = 1, #w do
     DOT_SUFFIX[w:sub(1, i)] = true
   end
+end
+
+local UNIT_PREFIX, UNIT_FULL = {}, {}
+for w in ("cm mm km kg mg ml gb mb kb tb hz px pt in ft lb oz ms ns ma kv rpm v a w"):gmatch("%a+") do
+  UNIT_FULL[w] = true
+  for i = 1, #w do
+    UNIT_PREFIX[w:sub(1, i)] = true
+  end
+end
+
+local function digit_char(key)
+  if key:shift() then
+    return nil
+  end
+  local kc = key.keycode
+  if kc >= 0x30 and kc <= 0x39 then
+    return string.char(kc)
+  end
+  if kc >= 0xffb0 and kc <= 0xffb9 then
+    return string.char(kc - 0xffb0 + 0x30)
+  end
+  return nil
 end
 
 local KEYCODE = { Shift_L = 0xffe1, Shift_R = 0xffe2, Caps_Lock = 0xffe5 }
@@ -808,7 +837,7 @@ local function init(env)
   env.update_conn = ctx.update_notifier:connect(function(c)
     activate(env)
     if not S.guard and (c.input or "") == "" then
-      env.latin, env.latin_apos, env.dot, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil
+      env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil, nil
       reset()
       if R.alive then
         rescue_end(env)
@@ -979,6 +1008,7 @@ local function dispatch(key, env)
     -- app pastes (kRejected). Same text as "Esc then paste".
     rescue_end(env)
     flush(env)
+    env.dot, env.digit_tail = nil, nil
     S.guard = true
     env.engine.context:clear()
     S.guard = false
@@ -1082,6 +1112,21 @@ local function dot_key(env, key)
   if kc >= 0xffe1 and kc <= 0xffee then
     return nil -- a bare modifier (Shift before ?)
   end
+  if kc == 0xff1b then
+    env.dot = nil
+    env.latin = nil
+    env.latin_apos = false
+    reset()
+    local ctx = env.engine.context
+    S.guard = true
+    ctx:clear()
+    S.guard = false
+    return kAccepted
+  end
+  if paste_key(env, key) then
+    env.dot = nil
+    return nil
+  end
   if key:repr() == "BackSpace" then
     if d.raw == "" then
       env.dot, env.latin = nil, d.fallback -- back to "word." waiting, the v0.5.10 path
@@ -1107,6 +1152,62 @@ local function dot_key(env, key)
     env.engine:process_key(KeyEvent(raw:sub(i, i)))
   end
   return letter and kAccepted or nil
+end
+
+-- After a digit, buffer lowercase letters only while they are a prefix of a unit
+-- (60cm, 100kg) or pending x before a digit (2x6); anything else replays via Sucheng.
+local function digit_tail_key(env, key)
+  local buf = env.digit_tail
+  if not buf or key:release() then
+    return nil
+  end
+  local kc = key.keycode
+  if kc >= 0xffe1 and kc <= 0xffee and kc ~= 0xffe5 and kc ~= 0xffe6 then
+    return nil -- bare modifier
+  end
+  local ctx = env.engine.context
+  if kc == 0xff1b then
+    env.digit_tail = nil
+    ctx:set_property("kinfx_digit_tail", "")
+    return kAccepted
+  end
+  local meta = math.floor(key.modifier / META_MASK) % 2 == 1
+  local plain = not (key:ctrl() or key:alt() or key:super() or meta)
+  if not plain then
+    env.digit_tail = nil
+    ctx:set_property("kinfx_digit_tail", "")
+    return nil
+  end
+  if key:repr() == "BackSpace" then
+    buf = buf:sub(1, -2)
+    env.digit_tail = buf ~= "" and buf or nil
+    return kAccepted
+  end
+  local letter = kc >= 0x61 and kc <= 0x7a and not key:shift()
+  if letter then
+    local nxt = buf .. string.char(kc)
+    if buf ~= "x" and UNIT_PREFIX[nxt] then
+      env.digit_tail = nxt
+      return kAccepted
+    end
+    env.digit_tail = nil
+    ctx:set_property("kinfx_digit_tail", "")
+    for i = 1, #buf do
+      env.engine:process_key(KeyEvent(buf:sub(i, i)))
+    end
+    return nil
+  end
+  local is_x_digit = (buf == "x") and (digit_char(key) ~= nil)
+  env.digit_tail = nil
+  if is_x_digit or UNIT_FULL[buf] then
+    commit_text(env, buf, true)
+    return nil
+  end
+  ctx:set_property("kinfx_digit_tail", "")
+  for i = 1, #buf do
+    env.engine:process_key(KeyEvent(buf:sub(i, i)))
+  end
+  return nil
 end
 
 -- 0.1.4: focus left the text (click elsewhere, window switch). The shell sends
@@ -1197,7 +1298,12 @@ local function blur_plan(env, ctx)
   local inline = inline_plan(env, ctx)
   if inline then return inline end
   local input = ctx.input or ""
-  if input == "" then return { text = "", valid = true } end
+  if input == "" then
+    if env.digit_tail then
+      return { text = env.digit_tail, valid = true }
+    end
+    return { text = "", valid = true }
+  end
   local comp = ctx.composition
   local seg = comp and not comp:empty() and comp:back()
   -- Native recognizer tokens use the ASCII-preserving Return path too; they
@@ -1243,7 +1349,9 @@ local function blur_plan(env, ctx)
       raw = R.defer .. S.pending .. native
     end
     -- Held-dot sentinel has the same meaning as in commit_word.
-    raw = raw:gsub("。", ".")
+    if ascii_dot(env, ctx) then
+      raw = raw:gsub("。", ".")
+    end
   end
   return { text = shape_blur_text(raw, full_shape(env) and not english), valid = true }
 end
@@ -1251,9 +1359,13 @@ end
 finish_plan = function(env, plan)
   local ctx = env.engine.context
   if not plan.valid then return kAccepted end -- do not clear unrepresented input
+  local text = plan.text
+  if env.camel_raw then
+    text = text .. (env.camel_cap or "")
+  end
   env.shift_down, env.shift_used = false, false
   env.rshift_down, env.rshift_used, env.assoc_tap = false, false, false
-  env.latin, env.latin_apos, env.dot = nil, false, nil
+  env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil, nil
   reset()
   rescue_drop()
   ctx:set_property("kinfx_assoc_code", "")
@@ -1262,10 +1374,10 @@ finish_plan = function(env, plan)
   S.guard = false
   -- The plan already includes width conversion. Bypass the formatter once,
   -- only after clear, so toggling the option cannot retranslate live input.
-  if plan.text ~= "" then
+  if text ~= "" then
     local wide = full_shape(env)
     if wide then ctx:set_option("full_shape", false) end
-    env.engine:commit_text(plan.text)
+    env.engine:commit_text(text)
     if wide then ctx:set_option("full_shape", true) end
   end
   ctx:set_property("kinfx_blur", "")
@@ -1374,7 +1486,7 @@ local function func(key, env)
     return blur(env)
   end
   local ctx = env.engine.context
-  if not key:release() and key.keycode == 0xff0d
+  if not key:release() and (key.keycode == 0xff0d or key.keycode == 0xff8d)
       and not (key:ctrl() or key:alt() or key:super()) then
     local plan = inline_plan(env, ctx)
     if plan then return finish_plan(env, plan) end
@@ -1382,6 +1494,10 @@ local function func(key, env)
   local r0 = dot_key(env, key)
   if r0 then
     return r0
+  end
+  local r1 = digit_tail_key(env, key)
+  if r1 then
+    return r1
   end
   -- 2-letter + capital is ambiguous: myVar (next key lowercase) stays Latin;
   -- vdAPI (next key uppercase) still tops out as 好API. Decide on the next key.
@@ -1417,13 +1533,22 @@ local function func(key, env)
   -- Clear
   -- before bypassing ShapeFormatter: toggling its option on an active native
   -- composition would retranslate iPhone as Sucheng codes.
-  if native_latin and not key:release() and not (key:ctrl() or key:alt() or key:super())
-     and (kc0 == 0x2c or kc0 == 0x3b or kc0 == 0x29 or kc0 == 0x5d or kc0 == 0x7d
+  if native_latin and not key:release() and not (key:ctrl() or key:alt() or key:super()) then
+    if ctx0:has_menu() and (kc0 == 0x3d or (kc0 == 0x2d and env.hyphen == "off")) then
+      flush(env)
+      return kNoop
+    end
+    if seg0:has_tag("uppercase") and (kc0 == 0x60 or kc0 == 0x5c) then
+      commit_word(env, ctx0, ctx0:get_commit_text())
+      return kNoop
+    end
+    if kc0 == 0x2c or kc0 == 0x3b or kc0 == 0x29 or kc0 == 0x5d or kc0 == 0x7d
        or (is_symbol(kc0) and seg0:has_tag("uppercase")
            and not ("-_+.'"):find(string.char(kc0), 1, true))
-       or kc0 == 0xff0d) then
-    commit_word(env, ctx0, ctx0:get_commit_text() .. (kc0 < 0x80 and string.char(kc0) or ""))
-    return kAccepted
+       or kc0 == 0xff0d or kc0 == 0xff8d then
+      commit_word(env, ctx0, ctx0:get_commit_text() .. (kc0 < 0x80 and string.char(kc0) or ""))
+      return kAccepted
+    end
   end
   if not env.latin and not key:release() and not (key:ctrl() or key:alt() or key:super())
      and (kc0 == 0x2c or kc0 == 0x2e or kc0 == 0x5d or kc0 == 0x7d) and latin_token(ctx0) then
@@ -1444,7 +1569,7 @@ local function func(key, env)
     if key:release() then
       -- Left Shift tap on llama. / bait-: type the letters as shown
       if kc == env.commit_code and env.shift_down and not env.shift_used then
-        env.latin, env.shift_down = nil, false
+        env.latin, env.dot, env.shift_down = nil, nil, false
         commit_word(env, ctx, ctx.input or "")
         return kAccepted
       end
@@ -1476,13 +1601,23 @@ local function func(key, env)
         end
       end
     elseif not (key:ctrl() or key:alt() or key:super())
-           and ((kc >= 0x30 and kc <= 0x39) or kc == 0x5f or kc == 0x2d) then
+           and (digit_char(key) or kc == 0x5f or kc == 0x2d) then
       -- sha256 / user_id / gpt-4: keep extending the held Latin token. A digit
       -- must not fall through to the selector.
-      local token = (ctx.input or "") .. string.char(kc)
+      local ch = digit_char(key) or string.char(kc)
+      local token = (ctx.input or "") .. ch
       env.latin = token
       set_input(ctx, token)
       return kAccepted
+    elseif kc == 0xff1b then
+      env.latin, env.latin_apos, env.dot = nil, false, nil
+      reset()
+      S.guard = true
+      ctx:clear()
+      S.guard = false
+      return kAccepted
+    elseif paste_key(env, key) then
+      env.latin, env.latin_apos, env.dot = nil, false, nil
     elseif not (kc >= 0xffe1 and kc <= 0xffee and kc ~= 0xffe5 and kc ~= 0xffe6) then
       env.latin, env.latin_apos = nil, false -- not a modifier press: v0.5.9 text, then this key as usual
       commit_word(env, ctx, fallback)
@@ -1497,6 +1632,8 @@ local function func(key, env)
   local ctx = env.engine.context
   if r == kNoop and not key:release() and not (key:ctrl() or key:alt() or key:super())
      and is_symbol(key.keycode) and not ctx:is_composing()
+     and key.keycode ~= 0x60 and key.keycode ~= 0x5c
+     and not (ctx:has_menu() and (key.keycode == 0x3d or (key.keycode == 0x2d and env.hyphen == "off")))
      and (env.ascii_punct_default or (key.keycode ~= 0x5d and key.keycode ~= 0x7d))
      and ctx:get_property("kinfx_punct_tail") == "latin" then
     commit_text(env, string.char(key.keycode), true)
@@ -1698,12 +1835,21 @@ function process(key, env)
     end
     if tap and S.tracking and S.raw ~= "" then
       -- the raw letters (or a listed name: openai -> OpenAI) replace the held top-outs
+      env.dot = nil
       local text = shift_text(env, S.raw)
       commit_word(env, ctx, text)
       return kAccepted
     end
+    if tap and env.digit_tail then
+      env.dot = nil
+      local text = env.digit_tail
+      env.digit_tail = nil
+      commit_text(env, text, true)
+      return kAccepted
+    end
     local input = ctx.input or ""
     if tap and not ctx:get_option("ascii_mode") and input:match("^[a-z]+$") then
+      env.dot = nil
       commit_word(env, ctx, input) -- letters left after a Windows commit
       return kAccepted
     end
@@ -1713,6 +1859,7 @@ function process(key, env)
     -- an underlined inline-English run that only Enter or Esc could leave
     -- (Enter then committed the raw code, vdAPI instead of 好API).
     if tap and input ~= "" then
+      env.dot = nil
       local text = ctx:get_commit_text()
       flush(env)
       commit_word(env, ctx, text)
@@ -1743,9 +1890,10 @@ function process(key, env)
   -- ShapeFormatter would otherwise turn 60cm into ６０cm. Only when nothing
   -- is composing — a digit inside a code, or an open association list, still
   -- selects a candidate and must reach the selector.
-  if plain and not key:release() and repr:match("^[0-9]$") and input == ""
+  local standalone_digit = digit_char(key)
+  if plain and not key:release() and standalone_digit and input == ""
      and not S.tracking and not assoc_active(ctx) then
-    commit_text(env, repr, true)
+    commit_text(env, standalone_digit, true)
     return kAccepted
   end
 
@@ -1783,12 +1931,13 @@ function process(key, env)
         close_assoc(ctx)
       end
       if ctx:get_property("kinfx_digit_tail") == "1" then
-        -- A lowercase letter right after a digit is a unit/word tail (60cm,
-        -- 12v, 2x6): output it literally, keep the digit-led flag alive, never
-        -- start a Sucheng code run. Pure lowercase with no leading digit still
-        -- types Sucheng (速成優先).
-        commit_text(env, repr, true)
-        return kAccepted
+        -- Buffer lowercase letters only while they are a unit prefix (60cm,
+        -- 100kg) or pending x before a digit (2x6); otherwise clear and use Sucheng.
+        if UNIT_PREFIX[repr] or repr == "x" then
+          env.digit_tail = repr
+          return kAccepted
+        end
+        ctx:set_property("kinfx_digit_tail", "")
       end
       start_run(ctx, repr)
       return kAccepted
@@ -1864,8 +2013,8 @@ function process(key, env)
   -- Trailing digits stay in the Latin token (gpt4, utf8, sha256, mp3) instead of
   -- selecting a Chinese candidate. A 3-letter Chinese phrase (ofc2 → 無錯) and
   -- a 1–2 letter Sucheng code (vd1) still select.
-  if plain and S.tracking and S.raw ~= "" and kc >= 0x30 and kc <= 0x39 then
-    local digit = string.char(kc)
+  local digit = plain and S.tracking and S.raw ~= "" and digit_char(key) or nil
+  if digit then
     local nxt = S.raw .. digit
     local named = env.names[nxt] or env.name_prefix[nxt]
     local english = #S.raw >= 3 and not chinese_held(ctx)
@@ -1960,7 +2109,18 @@ function process(key, env)
   -- Once this is an English word, every typed symbol is ASCII. Dot/hyphen/
   -- contraction continuation rules above still run first; Chinese menus still
   -- retain their number/Space/arrow/equal bindings.
-  local endkey = plain and (repr == "space" or repr == "Return" or is_symbol(kc))
+  local _, mseg, mps = menu_page(env, ctx)
+  local can_page = mseg and mseg:get_candidate_at(mps) ~= nil and S.pending == ""
+  if plain and can_page
+     and (kc == 0x3d or (kc == 0x2d and env.hyphen == "off")) then
+    flush(env)
+    return kNoop
+  end
+  local is_return = kc == 0xff0d or kc == 0xff8d
+  local is_schema_punct = kc == 0x60 or kc == 0x5c
+    or (not env.ascii_punct_default and (kc == 0x5d or kc == 0x7d))
+  local endkey = plain and (repr == "space" or is_return
+    or (is_symbol(kc) and not is_schema_punct) or is_schema_punct)
   if endkey and space_allowed(env, S.raw) and (#S.raw > 2 or repr == "space") and not chinese_held(ctx) then
     local text = space_text(env, S.raw)
     if text then
@@ -1968,14 +2128,14 @@ function process(key, env)
         commit_word(env, ctx, text .. " ")
         return kAccepted
       end
-      if repr == "Return" then
+      if is_return then
         commit_word(env, ctx, text)
         return kAccepted
       end
       if kc == 0x2e then
         return hold_latin(env, ctx, S.raw, ".", text .. "。") -- openai.com, not OpenAI.com
       end
-      if not env.ascii_punct_default and (kc == 0x5d or kc == 0x7d) then
+      if is_schema_punct then
         commit_word(env, ctx, text)
         return kNoop
       end
@@ -1991,8 +2151,11 @@ function process(key, env)
       if split then
         if repr == "space" then
           commit_word(env, ctx, split .. " ")
-        elseif repr == "Return" then
+        elseif is_return then
           commit_word(env, ctx, split)
+        elseif is_schema_punct then
+          commit_word(env, ctx, split)
+          return kNoop
         else
           commit_word(env, ctx, split .. (kc < 0x80 and string.char(kc) or ""))
         end
@@ -2005,14 +2168,14 @@ function process(key, env)
       commit_word(env, ctx, S.raw .. " ")
       return kAccepted
     end
-    if repr == "Return" then
+    if is_return then
       commit_word(env, ctx, S.raw)
       return kAccepted
     end
     if kc == 0x2e then
       return hold_latin(env, ctx, S.raw, ".", S.raw .. "。")
     end
-    if not env.ascii_punct_default and (kc == 0x5d or kc == 0x7d) then
+    if is_schema_punct then
       commit_word(env, ctx, S.raw)
       return kNoop
     end
@@ -2087,6 +2250,7 @@ return {
     -- A bare Ctrl-down is not yet an edit. Classify its actual chord instead:
     -- Ctrl+Space/Shift+Space do not move the document caret; shortcuts do.
     if not key:release() and not mode_command
+       and not (env.digit_tail and kc == 0xff08)
        and ((not modifier and not plain) or key:alt() or key:super()
          or kc == 0xff08 or kc == 0xffff or kc == 0xff1b
          or (kc >= 0xff50 and kc <= 0xff58)) then
