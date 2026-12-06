@@ -108,6 +108,25 @@ local function page_start_of(seg, ps)
   return idx - (idx % ps)
 end
 
+local function is_multi_page(seg, ps)
+  return seg:get_candidate_at(ps) ~= nil
+end
+
+local function is_last_page(seg, ps)
+  local start = page_start_of(seg, ps)
+  return seg:get_candidate_at(start + ps) == nil
+end
+
+local function last_page_start(seg, ps)
+  local i = 0
+  local guard = 0
+  while guard < 400 and seg:get_candidate_at(i + ps) do
+    i = i + ps
+    guard = guard + 1
+  end
+  return i
+end
+
 local function assoc_active(ctx)
   local comp = ctx.composition
   if not comp or comp:empty() then
@@ -167,7 +186,7 @@ end
 
 local function translator_init(env)
   env.mem = new_memory(env, "kinfx_assoc")
-  env.max = config_int(env.engine.schema.config, "association/max", 36)
+  env.max = config_int(env.engine.schema.config, "association/max", 54)
 end
 
 local function translator_func(input, seg, env)
@@ -384,10 +403,36 @@ local function handle_assoc(env, ctx, key, repr)
     close_assoc(env, ctx)
     return kAccepted
   end
+  -- Cyclic paging for association candidates: schema sets menu/page_down_cycle
+  -- false so normal Quick codes wrap through win_quick's hot page, while
+  -- win_quick skips kinfx_assoc. Wrap last -> first and first -> last here.
+  if repr == "Page_Down" or repr == "Next" or repr == "equal"
+      or repr == "Right" or repr == "KP_Right" then
+    env.assoc_navigated = true
+    if not is_multi_page(seg, ps) then
+      return kAccepted
+    end
+    if is_last_page(seg, ps) then
+      seg.selected_index = 0
+      return kAccepted
+    end
+    return kNoop
+  end
+  if repr == "Page_Up" or repr == "Prior" or repr == "minus"
+      or repr == "Left" or repr == "KP_Left" then
+    env.assoc_navigated = true
+    if not is_multi_page(seg, ps) then
+      return kAccepted
+    end
+    if page_start_of(seg, ps) == 0 then
+      seg.selected_index = last_page_start(seg, ps)
+      return kAccepted
+    end
+    return kNoop
+  end
   -- Track explicit navigation inside association list so Return confirms
   -- whichever candidate the user navigated to (including slot 0 on any page).
-  if repr == "Up" or repr == "Down" or repr == "Left" or repr == "Right"
-      or repr == "Page_Up" or repr == "Page_Down" or repr == "equal" or repr == "minus" then
+  if repr == "Up" or repr == "Down" then
     env.assoc_navigated = true
     return kNoop
   end

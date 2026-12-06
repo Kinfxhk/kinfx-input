@@ -180,10 +180,10 @@ english:
 # 聯想詞（上屏一個中文字後出後續詞，同 Windows 聯想）。v0.5。
 association:
   enable: true
-  # kinfx_assoc.dict.yaml is generated with --max 36 (test_gen_assoc.py). Raising
+  # kinfx_assoc.dict.yaml is generated with --max 54 (test_gen_assoc.py). Raising
   # this above the dict cap does not add candidates.
-  max: 36
-  # 揀字後第一下空白：page＝翻聯想頁（預設，Windows，2–4 頁）｜type＝關聯想再打空格
+  max: 54
+  # 揀字後第一下空白：page＝翻聯想頁（預設，Windows，循環翻頁）｜type＝關聯想再打空格
   space: page
 
 assoc_translator:

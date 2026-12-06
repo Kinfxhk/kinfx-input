@@ -41,6 +41,31 @@ check("vd shows 9", len(type_keys(codes("vd"))[1][3]), 9)
 check("vd1 Return passes through", (lambda s: (E.key(s, 0x76, 0), E.key(s, 0x64, 0), E.key(s, 0x31, 0),
                                                E.commit(s), E.key(s, 0xff0d, 0), E.commit(s),
                                                E.destroy(s))[-3])(E.session()), False)
+def _check_biaoqian():
+    s = E.session()
+    out = ""
+    for k in codes("df9"):
+        E.key(s, k, 0)
+        out += E.commit(s)
+    has_qian = any(c[0] == "籤" for c in E.view(s)[3])
+    E.key(s, 0x40, 1)  # Shift+2 (@)
+    out += E.commit(s)
+    E.destroy(s)
+    return (has_qian, out)
+check("df9 assoc includes 籤 -> 標籤", _check_biaoqian(), (True, "標籤"))
+def _check_assoc_cycle():
+    s = E.session()
+    for k in codes("vd1"):
+        E.key(s, k, 0)
+    E.commit(s)
+    p0 = E.view(s)[1]
+    E.key(s, 0x2d, 0)  # minus wraps page 0 -> last page
+    v_last = E.view(s)
+    E.key(s, 0x20, 0)  # Space wraps last page -> page 0
+    v_wrap = E.view(s)
+    E.destroy(s)
+    return (p0 == 0, v_last[1] > 0 and v_last[2], v_wrap[1] == 0)
+check("assoc cyclic paging wraps first<->last", _check_assoc_cycle(), (True, True, True))
 check("iPhone Space", type_keys(codes("iPhone "))[0], "iPhone ")
 
 # 0.1.1 English fixes (engine/rime/lua/english_mix.lua), same vectors as mac/Tests/SelfTest

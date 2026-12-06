@@ -27,7 +27,10 @@ the root NOTICE. CC BY 4.0 still applies to the word selection.
   kinfx_hk_idioms.dict.yaml   — 4-character band (chengyu and other set phrases)
   kinfx_quick_phrase.dict.yaml — imports the two tables; no preset vocabulary
   kinfx_assoc.dict.yaml       — association suffixes 聯想 (2-4 char words,
-                                grouped by first character; scripts/gen_assoc.py)
+                                grouped by first character; scripts/gen_assoc.py).
+                                Combines essay-cantonese.txt & jyut6ping3.words.dict.yaml
+                                (rime-cantonese, CC BY 4.0), essay.txt (rime-essay,
+                                LGPL-3.0), and kinfx_assoc_extra.tsv (project data).
 
 There is no Cartesian expansion of character readings. A character that has
 several quick codes contributes only its highest-weight code.

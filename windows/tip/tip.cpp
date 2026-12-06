@@ -354,8 +354,7 @@ class CandWin {
         if (item == kPagePrev || item == kPageNext) {
           auto page = self->page_;
           bool down = item == kPageNext;
-          bool enabled = down ? !self->isLast_ : self->pageNo_ > 0;
-          if (item == pressed && enabled && page) page(down);
+          if (item == pressed && self->footerH_ > 0 && page) page(down);
           return 0;
         }
         auto pick = self->pick_;  // callback may replace/destroy the window; no self access afterwards
@@ -478,14 +477,13 @@ class CandWin {
       SetTextColor(dc, on ? RGB(0xee, 0xe6, 0xdc) : RGB(0x6a, 0x62, 0x5c));
       DrawTextW(dc, glyph, -1, const_cast<RECT *>(&r), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
-    arrow(prev, L"◀", pageNo_ > 0);
-    arrow(next, L"▶", !isLast_);
+    arrow(prev, L"◀", true);
+    arrow(next, L"▶", true);
     SetTextColor(dc, RGB(0xb0, 0xa8, 0xa0));
     DrawTextW(dc, pageLabel_.c_str(), (int)pageLabel_.size(), &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   }
   void PageByWheel(bool down) {
-    if (paging_ || !page_) return;
-    if (down ? isLast_ : pageNo_ <= 0) return;
+    if (paging_ || !page_ || footerH_ <= 0) return;
     auto page = page_;
     paging_ = true;
     page(down);
