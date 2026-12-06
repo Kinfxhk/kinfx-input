@@ -191,7 +191,7 @@ int main() {
       std::string tag = m ? "full" : "half";
       Check("space " + tag + ": idle", typeIn(m, {" "}), " ");
       Check("space " + tag + ": after 好", typeIn(m, {"vd1", "ESC", " "}), "\xe5\xa5\xbd ");
-      Check("space " + tag + ": hello.", typeIn(m, {"hello.", " "}), "hello. ");
+      Check("space " + tag + ": hello.", typeIn(m, {"hello.", " "}), m ? "hello\xe3\x80\x82 " : "hello. ");
       Check("space " + tag + ": 60cm", typeIn(m, {"60cm", " "}), "60cm ");
       Check("space " + tag + ": 60 then two", typeIn(m, {"60", " ", " "}), "60  ");
     }

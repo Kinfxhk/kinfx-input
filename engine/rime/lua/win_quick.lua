@@ -24,15 +24,57 @@ local EXPAND_OPTION = "win_quick_expand"
 local HIST_COMMENT = "♥常"
 local FILL_COMMENT = "♥熱"
 
--- Shared by the processor and the filter (same Lua state).
-local history = {}
-local history_seq = 0
-local history_loaded = false
-local history_path = nil
-local pending_code = ""
--- Texts the hot-page filter last showed. Select keys read this because the
--- select notifier no longer has the candidate, and table user dict is off.
-local hot_slots = {}
+-- Shared by the processor and the filter (same Lua state), keyed by schema_id.
+local schema_states = {}
+local last_schema_id = nil
+
+local function schema_id_of(env)
+  local id = env and env.engine and env.engine.schema and env.engine.schema.schema_id
+  if not id or id == "" then
+    return "default"
+  end
+  return id
+end
+
+local function sanitize_schema_id(id)
+  return (id:gsub("[^A-Za-z0-9_%-]", "_"))
+end
+
+local function history_file(st)
+  if st.history_path ~= nil then
+    return st.history_path or nil
+  end
+  st.history_path = false
+  if rime_api and rime_api.get_user_data_dir then
+    local dir = rime_api.get_user_data_dir()
+    if dir and dir ~= "" then
+      st.history_path = dir .. "/kinfx_win_history_" .. sanitize_schema_id(st.schema_id) .. ".tsv"
+    end
+  end
+  return st.history_path or nil
+end
+
+local function state_for(env)
+  local sid = schema_id_of(env)
+  local st = schema_states[sid]
+  if not st then
+    st = {
+      schema_id = sid,
+      history = {},
+      history_seq = 0,
+      history_loaded = false,
+      history_path = nil,
+      pending_code = "",
+      hot_slots = {},
+    }
+    schema_states[sid] = st
+  end
+  if last_schema_id ~= nil and last_schema_id ~= sid and history_file(st) then
+    st.history_loaded = false
+  end
+  last_schema_id = sid
+  return st
+end
 
 local function config_bool(config, path, default)
   local v = config:get_bool(path)
@@ -66,26 +108,12 @@ local function segment_of(ctx)
   return comp:back()
 end
 
-local function history_file()
-  if history_path ~= nil then
-    return history_path or nil
-  end
-  history_path = false
-  if rime_api and rime_api.get_user_data_dir then
-    local dir = rime_api.get_user_data_dir()
-    if dir and dir ~= "" then
-      history_path = dir .. "/kinfx_win_history.tsv"
-    end
-  end
-  return history_path or nil
-end
-
-local function load_history()
-  if history_loaded then
+local function load_history(st)
+  if st.history_loaded then
     return
   end
-  history_loaded = true
-  local path = history_file()
+  st.history_loaded = true
+  local path = history_file(st)
   if not path then
     return
   end
@@ -93,27 +121,29 @@ local function load_history()
   if not f then
     return
   end
+  st.history = {}
+  st.history_seq = 0
   for line in f:lines() do
     local code, text, n = line:match("^([^\t]+)\t([^\t]+)\t(%d+)$")
     if code and text then
-      local bucket = history[code]
+      local bucket = st.history[code]
       if not bucket then
         bucket = {}
-        history[code] = bucket
+        st.history[code] = bucket
       end
-      history_seq = history_seq + 1
+      st.history_seq = st.history_seq + 1
       bucket[#bucket + 1] = {
         text = text,
         n = tonumber(n) or 1,
-        seq = history_seq,
+        seq = st.history_seq,
       }
     end
   end
   f:close()
 end
 
-local function save_history()
-  local path = history_file()
+local function save_history(st)
+  local path = history_file(st)
   if not path then
     return
   end
@@ -121,7 +151,7 @@ local function save_history()
   if not f then
     return
   end
-  for code, bucket in pairs(history) do
+  for code, bucket in pairs(st.history) do
     for _, item in ipairs(bucket) do
       f:write(code, "\t", item.text, "\t", tostring(item.n or 1), "\n")
     end
@@ -138,7 +168,7 @@ local function sort_hist(bucket)
   end)
 end
 
-local function note_history(code, text)
+local function note_history(env, code, text)
   if not code or code == "" or not text or text == "" then
     return
   end
@@ -148,13 +178,14 @@ local function note_history(code, text)
   if #text > 48 then
     return
   end
-  load_history()
-  local bucket = history[code]
+  local st = state_for(env)
+  load_history(st)
+  local bucket = st.history[code]
   if not bucket then
     bucket = {}
-    history[code] = bucket
+    st.history[code] = bucket
   end
-  history_seq = history_seq + 1
+  st.history_seq = st.history_seq + 1
   local found = nil
   for _, item in ipairs(bucket) do
     if item.text == text then
@@ -164,20 +195,21 @@ local function note_history(code, text)
   end
   if found then
     found.n = (found.n or 0) + 1
-    found.seq = history_seq
+    found.seq = st.history_seq
   else
-    bucket[#bucket + 1] = { text = text, n = 1, seq = history_seq }
+    bucket[#bucket + 1] = { text = text, n = 1, seq = st.history_seq }
   end
   sort_hist(bucket)
   while #bucket > 9 do
     table.remove(bucket)
   end
-  save_history()
+  save_history(st)
 end
 
-local function sorted_history(code)
-  load_history()
-  local bucket = history[code]
+local function sorted_history(env, code)
+  local st = state_for(env)
+  load_history(st)
+  local bucket = st.history[code]
   if not bucket then
     return {}
   end
@@ -298,9 +330,10 @@ local function handle_page(env, ctx, dir)
   if not ctx:has_menu() then
     return kNoop
   end
+  local st = state_for(env)
   local input = ctx.input or ""
   if input ~= "" then
-    pending_code = input
+    st.pending_code = input
   end
   local ps = page_size_of(env)
   if hot_active(ctx) then
@@ -349,9 +382,10 @@ local function note_select_key(env, ctx, repr)
   if not ctx:has_menu() then
     return
   end
+  local st = state_for(env)
   local code = ctx.input or ""
   if code == "" then
-    code = pending_code
+    code = st.pending_code
   end
   if hot_active(ctx) then
     local n = nil
@@ -365,9 +399,9 @@ local function note_select_key(env, ctx, repr)
       end
       n = (idx % page_size_of(env)) + 1
     end
-    local text = n and hot_slots[n] or nil
+    local text = n and st.hot_slots[n] or nil
     if text then
-      note_history(code, text)
+      note_history(env, code, text)
     end
     return
   end
@@ -388,12 +422,13 @@ local function note_select_key(env, ctx, repr)
   end
   local cand = seg:get_candidate_at(index)
   if cand and cand.text then
-    note_history(code, cand.text)
+    note_history(env, code, cand.text)
   end
 end
 
 local function processor_init(env)
   read_opts(env)
+  state_for(env)
   -- Tab expand belongs to one composition. When the input is gone (Esc,
   -- commit, Backspace to empty) switch it off, so the next code starts in the
   -- normal list. The option is not saved (not in switches), so this only
@@ -457,15 +492,19 @@ local function processor_func(key, env)
   if seg0 and seg0:has_tag("kinfx_assoc") then
     return kNoop
   end
+  local st = state_for(env)
   if ctx.input and ctx.input ~= "" then
-    pending_code = ctx.input
+    st.pending_code = ctx.input
   end
 
   -- Flex: win_quick/space_pages: false restores space = confirm focused candidate.
   -- Default stays kNoop so key_binder can turn space into Page_Down.
   if repr == "space" and ctx:has_menu() and env.space_pages == false then
     note_select_key(env, ctx, "Return")
-    ctx:confirm_current_selection()
+    ctx:set_property("kinfx_candidate_click", "1")
+    local ok, err = pcall(function() ctx:confirm_current_selection() end)
+    ctx:set_property("kinfx_candidate_click", "")
+    if not ok then error(err) end
     return kAccepted
   end
 
@@ -562,7 +601,7 @@ local function yield_hot(env, ctx, list)
   for _, entry in ipairs(user_dict_texts(env, code)) do
     push_slot(slots, seen, ps, entry.text, HIST_COMMENT, find_cand(list, entry.text))
   end
-  for _, entry in ipairs(sorted_history(code)) do
+  for _, entry in ipairs(sorted_history(env, code)) do
     push_slot(slots, seen, ps, entry.text, HIST_COMMENT, find_cand(list, entry.text))
   end
   for _, cand in ipairs(list) do
@@ -574,9 +613,10 @@ local function yield_hot(env, ctx, list)
   local seg = segment_of(ctx)
   local start_i = seg and seg.start or 0
   local end_i = seg and seg._end or #code
-  hot_slots = {}
+  local st = state_for(env)
+  st.hot_slots = {}
   for _, slot in ipairs(slots) do
-    hot_slots[#hot_slots + 1] = slot.text
+    st.hot_slots[#st.hot_slots + 1] = slot.text
     if slot.orig then
       yield(ShadowCandidate(slot.orig, "win_hot", slot.text, slot.comment))
     else
@@ -645,6 +685,7 @@ end
 
 local function filter_init(env)
   read_opts(env)
+  state_for(env)
   -- User dict is off (Windows order is fixed). Open Memory only if a custom
   -- patch turns it back on, so the default filter stays allocation-free.
   local cfg = env.engine.schema.config

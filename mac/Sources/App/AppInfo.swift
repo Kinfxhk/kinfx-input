@@ -37,38 +37,96 @@ struct AppInfo {
   }
 
   static var shared = AppInfo.load(Bundle.main.resourcePath! + "/app-info.json")
+  private static var activePanel: InfoPanel?
+
+  fileprivate static func clearPanel(_ panel: InfoPanel) {
+    if activePanel === panel { activePanel = nil }
+  }
+
+  private static func present(title: String, message: String, buttons: [String] = ["好"], onButton: ((Int) -> Void)? = nil) {
+    activePanel?.close()
+    let panel = InfoPanel(title: title, message: message, buttons: buttons, onButton: onButton)
+    activePanel = panel
+    NSApp.activate(ignoringOtherApps: true)
+    panel.makeKeyAndOrderFront(nil)
+  }
 
   static func showAbout() {
-    let a = NSAlert()
-    a.messageText = "KINFX Input \(shared.version)"
-    a.informativeText = shared.about + (shared.license.isEmpty ? "" : "\n\n授權：\(shared.license)")
-    a.runModal()
+    present(
+      title: "KINFX Input \(shared.version)",
+      message: shared.about + (shared.license.isEmpty ? "" : "\n\n授權：\(shared.license)")
+    )
   }
 
   static func showHelp() {
-    let a = NSAlert()
-    a.messageText = "KINFX Input 說明"
-    a.informativeText = shared.help.map { "• " + $0 }.joined(separator: "\n")
-    a.runModal()
+    present(
+      title: "KINFX Input 說明",
+      message: shared.help.map { "• " + $0 }.joined(separator: "\n")
+    )
   }
 
   static func openDonate() {
     let links = shared.donateLinks
     if links.isEmpty {
       if let u = shared.donateLink { NSWorkspace.shared.open(u); return }
-      let a = NSAlert()
-      a.messageText = "支持"
-      a.informativeText = "支持連結尚未設定。"
-      a.runModal()
+      present(title: "支持", message: "支持連結尚未設定。")
       return
     }
     if links.count == 1 { NSWorkspace.shared.open(links[0].url); return }
-    let a = NSAlert()
-    a.messageText = "支持"
-    a.informativeText = "揀一個："
-    for l in links { a.addButton(withTitle: l.label) }
-    a.addButton(withTitle: "取消")
-    let i = a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-    if i >= 0 && i < links.count { NSWorkspace.shared.open(links[i].url) }
+    present(title: "支持", message: "揀一個：", buttons: links.map(\.label) + ["取消"]) { i in
+      if i >= 0 && i < links.count { NSWorkspace.shared.open(links[i].url) }
+    }
+  }
+}
+
+private final class InfoPanel: NSPanel, NSWindowDelegate {
+  private var onButton: ((Int) -> Void)?
+
+  init(title: String, message: String, buttons: [String], onButton: ((Int) -> Void)? = nil) {
+    self.onButton = onButton
+    super.init(contentRect: NSRect(x: 0, y: 0, width: 360, height: 10),
+               styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    self.title = title
+    isReleasedWhenClosed = false
+    delegate = self
+
+    let heading = NSTextField(labelWithString: title)
+    heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+    let body = NSTextField(wrappingLabelWithString: message)
+    body.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+    body.preferredMaxLayoutWidth = 340
+
+    let actions = NSStackView()
+    actions.orientation = .horizontal
+    actions.spacing = 8
+    for (index, label) in buttons.enumerated() {
+      let button = NSButton(title: label, target: self, action: #selector(pressed(_:)))
+      button.tag = index
+      if index == 0 { button.keyEquivalent = "\r" }
+      if label == "取消" { button.keyEquivalent = "\u{1b}" }
+      actions.addArrangedSubview(button)
+    }
+
+    let stack = NSStackView(views: [heading, body, actions])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 12
+    stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+    contentView = stack
+    setContentSize(stack.fittingSize)
+    center()
+  }
+
+  @objc private func pressed(_ sender: NSButton) {
+    let tag = sender.tag
+    let callback = onButton
+    onButton = nil
+    close()
+    callback?(tag)
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    onButton = nil
+    AppInfo.clearPanel(self)
   }
 }

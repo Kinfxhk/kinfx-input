@@ -8,13 +8,26 @@ enum CandidatePanelGeometry {
 
   static func screen(for caret: CGRect, in screens: [CGRect]) -> CGRect? {
     guard finite(caret), caret.size.width >= 0, caret.size.height > 0 else { return nil }
+    let validScreens = screens.filter { finite($0) && $0.width > 0 && $0.height > 0 }
     let line = CGRect(x: caret.minX, y: caret.minY, width: max(1, caret.width), height: caret.height)
     var best: CGRect?
     var area: CGFloat = 0
-    for screen in screens where finite(screen) && screen.width > 0 && screen.height > 0 {
+    for screen in validScreens {
       let overlap = screen.intersection(line)
       let candidateArea = overlap.isNull ? 0 : overlap.width * overlap.height
       if candidateArea > area { best = screen; area = candidateArea }
+    }
+    if best == nil && caret.width == 0 {
+      var bestOverlap: CGFloat = 0
+      for screen in validScreens where caret.maxY > screen.minY && caret.minY < screen.maxY {
+        let vOverlap = min(caret.maxY, screen.maxY) - max(caret.minY, screen.minY)
+        let hitsMinX = caret.minX >= screen.minX && caret.minX < screen.maxX
+        let hitsMaxX = caret.minX == screen.maxX && !validScreens.contains { $0 != screen && $0.minX == caret.minX }
+        if (hitsMinX || hitsMaxX) && vOverlap > bestOverlap {
+          best = screen
+          bestOverlap = vOverlap
+        }
+      }
     }
     return best
   }
