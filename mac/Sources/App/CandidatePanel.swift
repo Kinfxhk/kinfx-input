@@ -156,8 +156,8 @@ final class CandidatePanel {
       if !useVertical { x += width }
     }
     if layout.showPager {
-      addPager(layout.pageLabel, labelWidth: layout.pageLabelWidth, activePrev: v.pageNo > 0,
-               activeNext: !v.isLastPage, width: size.width, rowHeight: rowHeight, to: content)
+      addPager(layout.pageLabel, labelWidth: layout.pageLabelWidth, activePrev: true,
+               activeNext: true, width: size.width, rowHeight: rowHeight, to: content)
     }
     currentOwner = owner
     window.ignoresMouseEvents = false

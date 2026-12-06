@@ -107,6 +107,35 @@ check("vd1 Return reaches app (assoc closes, not eaten)", { () -> String in
   _ = engine.takeCommit(sess)
   return String(engine.key(sess, 0xff0d, 0)) + "/" + String(engine.view(sess).candidates.isEmpty)
 }(), "false/true")
+check("df9 assoc includes 籤 on page 1 -> 標籤", { () -> String in
+  let sess = engine.newSession(); defer { engine.destroy(sess) }
+  var out = ""
+  for k: Int32 in [0x64, 0x66, 0x39] {
+    _ = engine.key(sess, k, 0)
+    if let c = engine.takeCommit(sess) { out += c }
+  }
+  let hasQian = engine.view(sess).candidates.contains { $0.text == "籤" }
+  _ = engine.key(sess, 0x40, 1) // Shift+2 (@) picks slot 2 (籤)
+  if let c = engine.takeCommit(sess) { out += c }
+  return "\(hasQian)/\(out)"
+}(), "true/標籤")
+check("f1 (火) opens assoc candidates", { () -> String in
+  let sess = engine.newSession(); defer { engine.destroy(sess) }
+  for k: Int32 in [0x66, 0x31] { _ = engine.key(sess, k, 0) }
+  let c = engine.takeCommit(sess) ?? ""
+  return "\(c)/\(!engine.view(sess).candidates.isEmpty)"
+}(), "火/true")
+check("assoc cyclic paging wraps first<->last", { () -> String in
+  let sess = engine.newSession(); defer { engine.destroy(sess) }
+  for k: Int32 in [0x76, 0x64, 0x31] { _ = engine.key(sess, k, 0) }
+  _ = engine.takeCommit(sess)
+  let p0 = engine.view(sess).pageNo
+  _ = engine.key(sess, 0x2d, 0) // minus -> Page_Up wraps from page 0 to last page
+  let vLast = engine.view(sess)
+  _ = engine.key(sess, 0x20, 0) // Space -> Page_Down wraps from last page to page 0
+  let vWrap = engine.view(sess)
+  return "\(p0 == 0)/\(vLast.pageNo > 0 && vLast.isLastPage)/\(vWrap.pageNo == 0)"
+}(), "true/true/true")
 let v9 = type("vd").view
 check("default page_size", String(v9.pageSize), "9")
 check("default first page count", String(v9.candidates.count), "9")
