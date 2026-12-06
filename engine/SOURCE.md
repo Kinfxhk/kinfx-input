@@ -4,8 +4,8 @@
 
 - **單一核心引擎來源**：`Kinfxhk/kinfx-ime`
 - **Schema 版本**：`v0.6.0`
-- **同步來源參考**：`fix/assoc-lexicon-and-cyclic-paging`（commit `f7a0fd3f1d335970ecb62808684a61aacc7546f8`）
-- **同步時間（UTC）**：`2026-12-06T14:49:36Z`
+- **同步來源參考**：`main`（commit `e0e805d69f3b99c9b1cc677703a6df6ee4da523f`）
+- **同步時間（UTC）**：`2026-12-06T14:55:13Z`
 
 ## 如何更新引擎
 
