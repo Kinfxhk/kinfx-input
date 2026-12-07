@@ -756,6 +756,7 @@ local function init(env)
   local ctx = env.engine.context
   ctx:set_property("kinfx_punct_tail", "")
   ctx:set_property("kinfx_digit_tail", "")
+  ctx:set_property("kinfx_mode_hold", "")
   width_init(env, ctx)
   -- Native CommitComposition bypasses processors. Consume only a proven raw
   -- inline snapshot before the engine's ungrouped formatter slot; after clear
@@ -1688,6 +1689,35 @@ local function menu_page(env, ctx)
   return math.floor(idx / ps), seg, ps
 end
 
+-- A bare tap release is handed to ascii_composer only when that is the toggle
+-- (idle English, or english/empty_shift: ascii). Every other tap release is
+-- kAccepted. The matching press must be kAccepted too: a kNoop press arms
+-- librime's 500ms shift_key_pressed_, and a swallowed release never clears it.
+local function shift_tap_reaches_composer(env, ctx)
+  if assoc_active(ctx) then return false end
+  if S.tracking and S.raw ~= "" then return false end
+  if env.digit_tail and env.digit_tail ~= "" then return false end
+  if env.latin and env.latin ~= "" then return false end
+  if env.dot or (env.camel_raw and env.camel_raw ~= "") then return false end
+  if (ctx.input or "") ~= "" then return false end
+  if ctx:get_option("ascii_mode") then return true end
+  return env.empty_shift == "ascii"
+end
+
+-- Lua holds that do not show in the preedit. A mode toggle must commit them
+-- first, or ascii_composer keeps the next letters inline (ascii_mode && IsComposing).
+local function hidden_hold(env, ctx)
+  if env.digit_tail and env.digit_tail ~= "" then return true end
+  if env.latin and env.latin ~= "" then return true end
+  if env.dot or (env.camel_raw and env.camel_raw ~= "") then return true end
+  if S.tracking and S.raw ~= "" and (ctx.input or "") == "" then return true end
+  return false
+end
+
+local function publish_hold(env, ctx)
+  ctx:set_property("kinfx_mode_hold", hidden_hold(env, ctx) and "1" or "")
+end
+
 function process(key, env)
   local ctx = env.engine.context
   local repr = key:repr()
@@ -1695,12 +1725,34 @@ function process(key, env)
   -- and "Shift+Release+Shift_L" for the release on a real keyboard.
   local kc = key.keycode
 
+  -- Right Shift is not the English commit key. ascii_composer binds it to
+  -- commit_text and shares shift_key_pressed_ with Shift_L, so a bare tap (or
+  -- a one-sided swallow) flips ascii_mode. Eat both edges. Shift+key still
+  -- arrives with the shift mask.
+  if kc == 0xffe2 and kc ~= env.commit_code then
+    if not key:release() then
+      env.assoc_tap = false
+      if env.shift_down then env.shift_used = true end
+      if not env.rshift_down then env.rshift_used = false end
+      env.rshift_down = true
+    else
+      env.rshift_down, env.rshift_used = false, false
+    end
+    return kAccepted
+  end
 
   -- Left Shift tap while the association list shows: close it (Windows) and
   -- swallow the tap so ascii_composer does not switch to English.
   if kc == 0xffe1 then
     if not key:release() then
       env.assoc_tap = true
+      -- Same two-sided swallow as the commit-key press: the release below is
+      -- kAccepted, so a kNoop press would leave shift_key_pressed_ stuck.
+      if assoc_active(ctx) then
+        if not env.shift_down then env.shift_used = false end
+        env.shift_down = true
+        return kAccepted
+      end
     elseif env.assoc_tap and assoc_active(ctx) then
       env.assoc_tap = false
       -- this release never reaches the commit-key handler: end the Shift state here
@@ -1714,22 +1766,8 @@ function process(key, env)
     if env.shift_down and kc ~= env.commit_code then
       env.shift_used = true
     end
-    if kc == 0xffe2 and kc ~= env.commit_code then
-      if not env.rshift_down then
-        env.rshift_used = false
-      end
-      env.rshift_down = true
-    elseif env.rshift_down then
+    if env.rshift_down then
       env.rshift_used = true
-    end
-  end
-  -- Right Shift used as a modifier (Shift_R + ;): ascii_composer's Shift_R
-  -- commit_text would fire on the release and commit the raw code (vd:).
-  if kc == 0xffe2 and kc ~= env.commit_code and key:release() then
-    local used = env.rshift_down and env.rshift_used
-    env.rshift_down, env.rshift_used = false, false
-    if used then
-      return kAccepted
     end
   end
 
@@ -1821,7 +1859,10 @@ function process(key, env)
       env.shift_used = false
     end
     env.shift_down = true
-    return kNoop
+    if shift_tap_reaches_composer(env, ctx) then
+      return kNoop
+    end
+    return kAccepted
   end
   if kc == env.commit_code and key:release() then
     local used = env.shift_used -- set only by a key pressed while this Shift was down
@@ -2234,6 +2275,24 @@ local function filter_func(input, env)
   end
 end
 
+local function flush_mode_hold(env, ctx)
+  -- A tracked run whose input was cleared is invisible to blur_plan. Commit the
+  -- letters before the toggle, or the next key is swallowed into a stale composition.
+  if S.tracking and S.raw ~= "" and (ctx.input or "") == ""
+     and not (env.digit_tail and env.digit_tail ~= "")
+     and not (env.latin and env.latin ~= "") then
+    local text = shift_text(env, S.raw)
+    reset()
+    env.digit_tail, env.latin, env.latin_apos, env.dot = nil, nil, false, nil
+    env.camel_raw, env.camel_cap = nil, nil
+    if text ~= "" then commit_text(env, text, true) end
+    return true
+  end
+  if not hidden_hold(env, ctx) then return false end
+  finish_plan(env, blur_plan(env, ctx))
+  return true
+end
+
 return {
   processor = { init = init, fini = fini, func = function(key, env)
     activate(env)
@@ -2247,6 +2306,30 @@ return {
     local modifier = kc >= 0xffe1 and kc <= 0xffee and kc ~= 0xffe5 and kc ~= 0xffe6
     local mode_command = kc == 0x20 and not (key:alt() or key:super() or meta)
       and ((key:ctrl() and not key:shift()) or (key:shift() and not key:ctrl()))
+    -- Control+space is the 中/英 toggle. Commit a hidden Lua hold and confirm a
+    -- live composition first, or ascii_composer keeps the next letters inline
+    -- (ascii_mode && IsComposing). Association is not a composition to confirm;
+    -- close it so the toggle does not land on the placeholder segment.
+    local mode_switch = not key:release() and kc == 0x20 and key:ctrl()
+      and not key:shift() and not key:alt() and not key:super() and not meta
+    if mode_switch and not env.mode_flushing then
+      env.mode_flushing = true
+      if hidden_hold(env, ctx) then
+        flush_mode_hold(env, ctx)
+      end
+      if assoc_active(ctx) then
+        close_assoc(ctx)
+      elseif ctx:is_composing() and (ctx.input or "") ~= "" then
+        pcall(function() env.engine:process_key(KeyEvent("Return")) end)
+      elseif ctx:is_composing() then
+        -- Empty-input composition that is not an association placeholder.
+        -- Clear it; a synthetic Return would look like a newline and revoke tails.
+        S.guard = true
+        ctx:clear()
+        S.guard = false
+      end
+      env.mode_flushing = false
+    end
     -- A bare Ctrl-down is not yet an edit. Classify its actual chord instead:
     -- Ctrl+Space/Shift+Space do not move the document caret; shortcuts do.
     if not key:release() and not mode_command
@@ -2267,6 +2350,7 @@ return {
       local ch = string.char(kc)
       if key:shift() then ch = ch:upper() end
       commit_text(env, ch, true)
+      publish_hold(env, ctx)
       return kAccepted
     end
     local r = func(key, env)
@@ -2290,6 +2374,7 @@ return {
     end
     ctx:set_property("kinfx_blur", blur_text(env, ctx))
     publish_display(env, ctx)
+    publish_hold(env, ctx)
     return r
   end },
   filter = { init = filter_init, func = filter_func },

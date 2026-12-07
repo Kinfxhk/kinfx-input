@@ -50,13 +50,7 @@ final class KINFXInputController: IMKInputController {
   }
 
   private static func held(_ keyCode: UInt16, _ mods: RimeKeys.Mods) -> Bool? {
-    switch keyCode {
-    case 56, 60: return mods.contains(.shift)
-    case 59, 62: return mods.contains(.control)
-    case 58, 61: return mods.contains(.option)
-    case 55, 54: return mods.contains(.command)
-    default: return nil
-    }
+    RimeKeys.held(keyCode, mods)
   }
 
   private static func bare(_ mods: RimeKeys.Mods) -> Bool {
@@ -71,7 +65,14 @@ final class KINFXInputController: IMKInputController {
     switch event.type {
     case .flagsChanged:
       defer { lastMods = mods }
-      guard mods != lastMods, let now = Self.held(event.keyCode, mods), let was = Self.held(event.keyCode, lastMods), now != was else {
+      guard mods != lastMods else { return false }
+      let now = Self.held(event.keyCode, mods)
+      let was = Self.held(event.keyCode, lastMods)
+      // Caps Lock (57) and a coalesced flagsChanged name only one key. Still
+      // rewrite ModifierChord.down from the live flags, or a dropped bit sticks
+      // and the next Ctrl+Shift cannot switch back.
+      guard let now, let was, now != was else {
+        _ = chord.noteModifier(keyCode: event.keyCode, down: false, mods: mods)
         return false
       }
       if let handled = applyFlags(event.keyCode, down: now, mods: mods) {
@@ -92,7 +93,7 @@ final class KINFXInputController: IMKInputController {
 
   /// nil: this flagsChanged was not sent to the engine (bare Shift press is only armed).
   private func applyFlags(_ keyCode: UInt16, down: Bool, mods: RimeKeys.Mods) -> Bool? {
-    let chordHit = chord.noteModifier(keyCode: keyCode, down: down)
+    let chordHit = chord.noteModifier(keyCode: keyCode, down: down, mods: mods)
     let bare = Self.bare(mods) && Self.bare(lastMods)
     let step = leftShift.flags(keyCode: keyCode, down: down, bare: bare, chordCompleted: chordHit)
     var handled = false
@@ -117,21 +118,29 @@ final class KINFXInputController: IMKInputController {
       break
     }
     if chordHit {
-      // A live composition must be confirmed first or ascii_composer keeps the
-      // next letters inline. Association-only (empty preedit) is not a composition.
-      if !engine.view(session).preedit.isEmpty { _ = engine.key(session, 0xff0d, 0) }
+      confirmBeforeModeSwitch()
       handled = engine.key(session, 0x20, RimeKeys.control)
       Trace.log("  mode chord -> Control+space handled=\(handled)")
       return handled
     }
     if sent { return handled }
-    // Left Shift is only the native tap above. Right Shift inside Ctrl/Option/Command
-    // is a chord or a shortcut, not ascii_composer's commit_text. A bare Right Shift
-    // still falls through to flagsChanged.
-    if keyCode == ShiftEnglish.leftShiftKeyCode || (keyCode == 60 && !bare) { return nil }
+    // Left Shift is only the native tap above. Right Shift is never forwarded:
+    // ascii_composer would treat a bare tap as commit_text and flip ascii_mode.
+    if !ShiftEnglish.forwardsModifier(keyCode: keyCode) { return nil }
     guard let (k, m) = RimeKeys.flagsChanged(keyCode: keyCode, mods: mods) else { return nil }
     Trace.log("  flags k=\(String(k, radix: 16)) m=\(String(m, radix: 16))")
     return engine.key(session, k, m)
+  }
+
+  /// Visible preedit is confirmed with Return. A hidden Lua hold (digit tail,
+  /// latin token, tracked run with an empty preedit) is committed with F35.
+  /// Association-only stays unconfirmed. Skipping the hold left librime in
+  /// ascii_mode && IsComposing(), which swallowed the next letters.
+  private func confirmBeforeModeSwitch() {
+    let view = engine.view(session)
+    if let key = ModeSwitch.confirmKey(preedit: view.preedit, modeHold: engine.property(session, "kinfx_mode_hold")) {
+      _ = engine.key(session, key, 0)
+    }
   }
 
   private func keyDown(_ keyCode: UInt16, _ chars: String?, _ bare: String?, _ mods: RimeKeys.Mods, _ sender: Any!) -> Bool {
@@ -261,26 +270,37 @@ final class KINFXInputController: IMKInputController {
     AppDelegate.panel.hide(owner: ObjectIdentifier(self))
   }
 
+  private func resyncModifiers() {
+    let mods = Self.mods(NSEvent.modifierFlags)
+    lastMods = mods
+    chord.sync(mods)
+  }
+
   override func activateServer(_ sender: Any!) {
     Trace.log("activateServer \(String(describing: sender))")
     leftShift.reset()
-    chord.reset()
-    lastMods = []
+    resyncModifiers()
     super.activateServer(sender)
     engine.reloadIfSettingsChanged()
   }
 
   override func deactivateServer(_ sender: Any!) {
     candidateClient = nil
-    lastMods = []
     if session != 0, let client = sender as? IMKTextInput { blur(client) }
-    else { _ = leftShift.cancel(); chord.reset(); hasMarked = false }
+    else { _ = leftShift.cancel(); hasMarked = false }
+    resyncModifiers()
     AppDelegate.panel.hide(owner: ObjectIdentifier(self))
     super.deactivateServer(sender)
   }
 
   override func menu() -> NSMenu! {
     let m = NSMenu()
+    let ascii = session != 0 && engine.alive(session) && engine.option(session, "ascii_mode")
+    let mode = NSMenuItem(title: ascii ? "中/英：英文" : "中/英：中文", action: #selector(toggleLanguage(_:)), keyEquivalent: "")
+    mode.state = ascii ? .on : .off
+    mode.target = self
+    m.addItem(mode)
+    m.addItem(.separator())
     for (title, sel) in [("KINFX Input 設定…", #selector(openSettings(_:))), ("說明", #selector(openHelp(_:))),
                          ("關於 KINFX Input", #selector(openAbout(_:))), ("支持…", #selector(openDonate(_:)))] {
       let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
@@ -288,6 +308,13 @@ final class KINFXInputController: IMKInputController {
       m.addItem(item)
     }
     return m
+  }
+
+  @objc func toggleLanguage(_ sender: Any?) {
+    guard ensureSession() else { return }
+    confirmBeforeModeSwitch()
+    _ = engine.key(session, 0x20, RimeKeys.control)
+    if let client = self.client() { update(client) }
   }
 
   @objc func openHelp(_ sender: Any?) { NSApp.activate(ignoringOtherApps: true); AppInfo.showHelp() }

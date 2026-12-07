@@ -284,6 +284,31 @@ int main() {
                                                  std::to_string(off) + "/" + out, "1/1/1/v\xe5\xa5\xbd");
     kx_destroy(t);
   }
+  // Empty Left Shift must not arm ascii_composer's shared timer. A following
+  // Right Shift release used to flip ascii_mode; Chinese input must still work.
+  {
+    uintptr_t t = kx_session("kinfx_quick");
+    kx_key(t, 0xffe1, 0);
+    kx_key(t, 0xffe1, 1 << 30);
+    kx_key(t, 0xffe2, 1 << 30);
+    std::string out;
+    for (char k : std::string("vd1")) { kx_key(t, k, 0); out += Take(t); }
+    Check("empty Left Shift does not stick", out, "\xe5\xa5\xbd");
+    kx_destroy(t);
+  }
+  {
+    uintptr_t t = kx_session("kinfx_quick");
+    kx_key(t, 0xffe2, 0);
+    kx_key(t, 0xffe2, 1 << 30);
+    bool bare = kx::AsciiMode(t);
+    kx_key(t, 0x20, 4);
+    kx_key(t, 0xffe1, 0);
+    kx_key(t, 0xffe1, 1 << 30);
+    bool back = kx::AsciiMode(t);
+    Check("Right Shift no toggle, Left Shift leaves English",
+          std::string(bare ? "1" : "0") + "/" + (back ? "1" : "0"), "0/0");
+    kx_destroy(t);
+  }
   // A live composition is closed before the toggle (the shell's sequence): Return commits the
   // preedit, Escape closes the association list the pick leaves open. With one open,
   // ascii_composer keeps the key inline and the first letters typed are swallowed.

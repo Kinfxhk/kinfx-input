@@ -81,6 +81,30 @@ check("ctrl joining a held shift drops the tap", String(describing: tap.flags(ke
 check("shift release inside the chord is not a tap", String(describing: tap.flags(keyCode: 56, down: false, bare: false, chordCompleted: false)), "drop")
 check("chord completion does not synthesize a tap", String(describing: tap.flags(keyCode: 59, down: false, bare: true, chordCompleted: true)), "drop")
 
+check("caps lock down maps", km(RimeKeys.flagsChanged(keyCode: 57, mods: .capsLock)), "ffe5/2")
+check("caps lock up maps", km(RimeKeys.flagsChanged(keyCode: 57, mods: [])), "ffe5/40000000")
+check("caps lock is a tracked modifier", String(RimeKeys.held(57, .capsLock) == true), "true")
+check("caps lock release is tracked", String(RimeKeys.held(57, []) == false), "true")
+check("bare right shift is not forwarded", String(ShiftEnglish.forwardsModifier(keyCode: 60)), "false")
+check("left shift is not forwarded raw", String(ShiftEnglish.forwardsModifier(keyCode: 56)), "false")
+check("caps lock is forwarded", String(ShiftEnglish.forwardsModifier(keyCode: 57)), "true")
+check("visible preedit confirms with Return", String(ModeSwitch.confirmKey(preedit: "vd", modeHold: "") ?? Int32(-1)), "65293")
+check("hidden hold confirms with F35", String(ModeSwitch.confirmKey(preedit: "", modeHold: "1") ?? Int32(-1)), "65504")
+check("empty association is not confirmed", String(ModeSwitch.confirmKey(preedit: "", modeHold: "") == nil), "true")
+
+var stuck = ModifierChord()
+_ = stuck.noteModifier(keyCode: 59, down: true, mods: .control)
+_ = stuck.noteModifier(keyCode: 56, down: true, mods: [.control, .shift])
+// Caps Lock used to be ignored, so this event never cleared the shift bit.
+// It must not also become a mode switch: the chord keys are not the event.
+check("caps event does not false-toggle", String(stuck.noteModifier(keyCode: 57, down: true, mods: .capsLock)), "false")
+check("caps event leaves no stuck bit", String(stuck.modifierBits), "0")
+stuck.sync([.control, .shift])
+check("activate sync matches live modifiers", String(stuck.modifierBits), "3")
+check("release after activate sync is not a chord", String(stuck.noteModifier(keyCode: 56, down: false, mods: .control)), "false")
+check("final release after sync is not a chord", String(stuck.noteModifier(keyCode: 59, down: false, mods: [])), "false")
+check("sync leaves no stuck bit", String(stuck.modifierBits), "0")
+
 // Engine.
 let args = CommandLine.arguments
 guard args.count == 3 else { print("usage: kinfx-selftest <shared_dir> <scratch_user_dir>"); exit(2) }
@@ -415,6 +439,72 @@ do {
   var nine = Settings.load(engine.settingsPath); nine["page_size"] = "9"
   try engine.apply(nine)   // explicit retry -> rebuilds
   check("failed-retry width follows global", String(width(s)), "1")
+  engine.destroy(s)
+}
+
+// Mixed-input mode switch must not stick. An empty Left Shift tap used to arm
+// ascii_composer's 500ms timer and leave shift_key_pressed_ true; a bare Right
+// Shift then flipped into English. Control+space must confirm a live composition
+// and a hidden digit-tail hold, then accept the next letter as ASCII.
+func asciiMode(_ sess: UInt) -> Int32 { kx_option(engine.nativeSession(sess), "ascii_mode") }
+func prop(_ sess: UInt, _ key: String) -> String {
+  guard let p = kx_property(engine.nativeSession(sess), key) else { return "" }
+  defer { free(p) }
+  return String(cString: p)
+}
+do {
+  let s = engine.newSession()
+  _ = engine.key(s, 0xffe1, 0)
+  _ = engine.key(s, 0xffe1, 1 << 30)
+  _ = engine.key(s, 0xffe2, 1 << 30) // would toggle if the Left Shift release left the timer armed
+  check("empty left shift does not stick ascii_mode", String(asciiMode(s)), "0")
+  var out = ""
+  for k: Int32 in [0x76, 0x64, 0x31] { _ = engine.key(s, k, 0); if let c = engine.takeCommit(s) { out += c } }
+  check("vd1 after empty left shift stays Chinese", out, "好")
+  engine.destroy(s)
+}
+do {
+  let s = engine.newSession()
+  _ = engine.key(s, 0xffe2, 0)
+  _ = engine.key(s, 0xffe2, 1 << 30)
+  check("bare right shift does not toggle", String(asciiMode(s)), "0")
+  _ = engine.key(s, 0x20, 1 << 2) // enter English
+  _ = engine.key(s, 0xffe1, 0)
+  _ = engine.key(s, 0xffe1, 1 << 30) // idle English tap must still reach ascii_composer
+  check("left shift in English toggles back", String(asciiMode(s)), "0")
+  engine.destroy(s)
+}
+do {
+  let s = engine.newSession()
+  for k: Int32 in [0x76, 0x64] { _ = engine.key(s, k, 0) }
+  _ = engine.key(s, 0x20, 1 << 2) // engine confirms the composition, then toggles
+  check("control+space confirms vd before toggle", engine.takeCommit(s) ?? "", "好")
+  _ = engine.key(s, 0x78, 0)
+  check("letter after confirmed toggle is ASCII", engine.takeCommit(s) ?? "", "x")
+  check("ascii_mode on after control+space", String(asciiMode(s)), "1")
+  engine.destroy(s)
+}
+do {
+  let s = engine.newSession()
+  var out = ""
+  for k: Int32 in [0x36, 0x30] { _ = engine.key(s, k, 0); if let c = engine.takeCommit(s) { out += c } }
+  _ = engine.key(s, 0x63, 0) // "c" of 60cm is a hidden digit-tail hold, empty preedit
+  check("digit tail publishes mode hold", prop(s, "kinfx_mode_hold"), "1")
+  check("digit tail preedit stays empty", engine.view(s).preedit, "")
+  _ = engine.key(s, 0x20, 1 << 2)
+  let committed = engine.takeCommit(s) ?? ""
+  _ = engine.key(s, 0x76, 0)
+  check("control+space commits hidden digit tail then ASCII", out + "/" + committed + "/" + (engine.takeCommit(s) ?? "") + "/" + String(asciiMode(s)), "60/c/v/1")
+  engine.destroy(s)
+}
+do {
+  let s = engine.newSession()
+  for k: Int32 in [0x76, 0x64, 0x31] { _ = engine.key(s, k, 0) }
+  _ = engine.takeCommit(s)
+  _ = engine.key(s, 0x20, 1 << 2) // association open: close, do not commit again
+  check("assoc chord commits nothing extra", engine.takeCommit(s) ?? "", "")
+  _ = engine.key(s, 0x78, 0)
+  check("letter after assoc chord is not swallowed", engine.takeCommit(s) ?? "", "x")
   engine.destroy(s)
 }
 

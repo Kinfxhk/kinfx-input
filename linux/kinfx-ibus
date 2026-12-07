@@ -81,11 +81,14 @@ class KxEngine(IBus.Engine):
         if not hit:
             return False
         # A live composition must be confirmed first or ascii_composer keeps the
-        # next letters inline. Association-only (empty preedit) is not a
-        # composition. Matches macOS InputController.swift (0xff0d, then
-        # Control+space).
-        if ENGINE.view(self.sess)[0]:
+        # next letters inline. A hidden Lua hold (digit_tail / latin / tracking,
+        # empty preedit) is committed with F35. Association-only is not confirmed.
+        pre = ENGINE.view(self.sess)[0]
+        hold = ENGINE.property(self.sess, "kinfx_mode_hold")
+        if pre:
             ENGINE.key(self.sess, 0xff0d, 0)
+        elif hold:
+            ENGINE.key(self.sess, 0xffe0, 0)
         ENGINE.key(self.sess, IBus.KEY_space, int(IBus.ModifierType.CONTROL_MASK))
         self._update()
         return True
@@ -110,6 +113,10 @@ class KxEngine(IBus.Engine):
                 ENGINE.note_app_fallback(self.sess, is_digit)
             return False
         if self._chord(keyval, state):
+            return True
+        # Bare Right Shift is not a mode switch. Forwarding it arms ascii_composer's
+        # shared shift timer (Shift_R: commit_text) and flips into English.
+        if keyval == IBus.KEY_Shift_R:
             return True
         handled = ENGINE.key(self.sess, keyval, int(state) & int(MASK))
         self._update()

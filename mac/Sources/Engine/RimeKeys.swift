@@ -37,10 +37,24 @@ enum RimeKeys {
 
   static let modifierKeys: [UInt16: (Int32, Mods)] = [
     56: (0xffe1, .shift), 60: (0xffe2, .shift),
+    57: (0xffe5, .capsLock),
     59: (0xffe3, .control), 62: (0xffe4, .control),
     58: (0xffe9, .option), 61: (0xffea, .option),
     55: (0xffeb, .command), 54: (0xffec, .command),
   ]
+
+  /// Which modifier key `keyCode` is, and whether that modifier is down in `mods`.
+  /// nil: not a modifier key (Caps Lock is 57 — ignoring it left Ctrl+Shift stuck).
+  static func held(_ keyCode: UInt16, _ mods: Mods) -> Bool? {
+    switch keyCode {
+    case 56, 60: return mods.contains(.shift)
+    case 57: return mods.contains(.capsLock)
+    case 59, 62: return mods.contains(.control)
+    case 58, 61: return mods.contains(.option)
+    case 55, 54: return mods.contains(.command)
+    default: return nil
+    }
+  }
 
   // keyDown: `chars` is event.characters, `bare` is charactersIgnoringModifiers.
   static func keyDown(keyCode: UInt16, chars: String?, bare: String?, mods: Mods) -> (Int32, Int32)? {

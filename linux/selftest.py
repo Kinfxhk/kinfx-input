@@ -154,6 +154,65 @@ for size in ("5", "9"):
 check("bad settings.json falls back", kxcore.load("/nonexistent")["page_size"], "9")
 check("donate_url", kxcore.INFO["donate_url"], "https://buymeacoffee.com/kinfxhk")
 
+# Mixed-input mode switch must not stick. Mirrors mac/Tests/SelfTest/main.swift.
+def _mode_switch():
+    s = E.session()
+    E.key(s, 0xffe1, 0)
+    E.key(s, 0xffe1, 1 << 30)
+    E.key(s, 0xffe2, 1 << 30)
+    stuck = E.lib.kx_option(E.native_session(s), b"ascii_mode")
+    out = ""
+    for k in codes("vd1"):
+        E.key(s, k, 0)
+        out += E.commit(s) or ""
+    E.destroy(s)
+    return (stuck, out)
+check("empty left shift does not stick", _mode_switch(), (0, "好"))
+
+def _right_shift_and_back():
+    s = E.session()
+    E.key(s, 0xffe2, 0)
+    E.key(s, 0xffe2, 1 << 30)
+    bare = E.lib.kx_option(E.native_session(s), b"ascii_mode")
+    E.key(s, 0x20, 1 << 2)
+    E.key(s, 0xffe1, 0)
+    E.key(s, 0xffe1, 1 << 30)
+    back = E.lib.kx_option(E.native_session(s), b"ascii_mode")
+    E.destroy(s)
+    return (bare, back)
+check("right shift no toggle, left shift leaves English", _right_shift_and_back(), (0, 0))
+
+def _ctrl_space_confirms():
+    s = E.session()
+    for k in codes("vd"):
+        E.key(s, k, 0)
+    E.key(s, 0x20, 1 << 2)
+    committed = E.commit(s) or ""
+    E.key(s, ord("x"), 0)
+    letter = E.commit(s) or ""
+    on = E.lib.kx_option(E.native_session(s), b"ascii_mode")
+    E.destroy(s)
+    return (committed, letter, on)
+check("control+space confirms vd then ASCII", _ctrl_space_confirms(), ("好", "x", 1))
+
+def _digit_hold():
+    s = E.session()
+    out = ""
+    for k in codes("60"):
+        E.key(s, k, 0)
+        out += E.commit(s) or ""
+    E.key(s, ord("c"), 0)
+    hold = E.property(s, "kinfx_mode_hold")
+    pre = E.view(s)[0]
+    E.key(s, 0x20, 1 << 2)
+    committed = E.commit(s) or ""
+    E.key(s, ord("v"), 0)
+    letter = E.commit(s) or ""
+    on = E.lib.kx_option(E.native_session(s), b"ascii_mode")
+    E.destroy(s)
+    return (out, hold, pre, committed, letter, on)
+check("control+space commits hidden digit tail", _digit_hold(), ("60", "1", "", "c", "v", 1))
+
 # Lifecycle regression (owner registry + failed-rebuild latch). The shared C shim
 # is a per-process singleton, so each scenario runs in its own child interpreter
 # via test-lifecycle.py; a non-zero exit means a lifecycle check failed.
