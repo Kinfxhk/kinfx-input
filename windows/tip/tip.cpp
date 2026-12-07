@@ -943,6 +943,11 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       eaten = ToggleAscii();
       switch_ = true;  // committed and hinted in Tail: this key never reaches OnKeyDown
       pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
+    } else if (sym == 0xffe2) {
+      // Bare Right Shift is not a mode switch. Forwarding it arms ascii_composer's
+      // shared shift timer and flips into English. Shift+key still arrives as the key.
+      eaten = true;
+      pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
     } else if (sym && (paste || !(mask & (kControl | kAlt))) && Session() && (!up || modKey)) {
       // A still-armed Left Shift must be pressed into Rime before this key, so the later
       // release is "used" and does not commit English. Unmapped keys never reach here.
@@ -977,12 +982,20 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   // Escape closes the association list a commit leaves open.
   bool ToggleAscii() {
     if (!Session()) return false;
-    bool pre = comp_ != nullptr, list = cands_;
+    bool pre = comp_ != nullptr;
     if (pre) kx_key(sess_, 0xff0d, 0);
+    else {
+      // Hidden Lua hold (digit_tail / latin / tracking) has no TSF composition.
+      // F35 commits it; skipping it left ascii_mode && IsComposing().
+      char *hold = kx_property(sess_, "kinfx_mode_hold");
+      bool hidden = hold && hold[0];
+      if (hold) free(hold);
+      if (hidden) kx_key(sess_, 0xffe0, 0);
+    }
     // Preserve shared association/inline state: a synthetic Escape disables v8 held ASCII.
     bool eaten = kx_key(sess_, 0x20, kControl) != 0;
     hint_ = true;  // 中 / 英 for 400 ms: the user cannot see the mode anywhere else
-    Trace(std::string("toggle ascii preedit=") + (pre ? "1" : "0") + " list=" + (list ? "1" : "0") + " eaten=" + (eaten ? "1" : "0"));
+    Trace(std::string("toggle ascii preedit=") + (pre ? "1" : "0") + " list=" + (cands_ ? "1" : "0") + " eaten=" + (eaten ? "1" : "0"));
     return eaten;
   }
 

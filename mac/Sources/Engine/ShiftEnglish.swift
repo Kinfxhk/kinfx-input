@@ -10,10 +10,18 @@ import Foundation
 /// Doing either races the real press/release and splits camelCase (FaZe, iPad).
 enum ShiftEnglish {
   static let leftShiftKeyCode: UInt16 = 56
+  static let rightShiftKeyCode: UInt16 = 60
 
   /// X11 Shift_L press (mask 0) or release (`kReleaseMask`).
   static func leftShift(down: Bool) -> (Int32, Int32) {
     (0xffe1, down ? 0 : RimeKeys.release)
+  }
+
+  /// Bare Right Shift must not be forwarded. ascii_composer binds Shift_R to
+  /// commit_text and shares shift_key_pressed_ with Shift_L, so the tap flips
+  /// ascii_mode. A chord is completed before this is consulted.
+  static func forwardsModifier(keyCode: UInt16) -> Bool {
+    keyCode != leftShiftKeyCode && keyCode != rightShiftKeyCode
   }
 
   /// Always false. Kept so a caller cannot turn Shift+key into an English commit
@@ -31,6 +39,17 @@ enum ShiftEnglish {
   }
 }
 
+/// nil: nothing to confirm. `0xff0d`: visible composition (Return selects).
+/// `0xffe0`: hidden Lua hold (digit_tail / latin / tracking) that F35 commits.
+/// Association-only (empty preedit, no hold) is not confirmed.
+enum ModeSwitch {
+  static func confirmKey(preedit: String, modeHold: String) -> Int32? {
+    if !preedit.isEmpty { return 0xff0d }
+    if !modeHold.isEmpty { return 0xffe0 }
+    return nil
+  }
+}
+
 /// Bare Ctrl+Shift / Alt+Shift complete as one Control+space, which is the
 /// chord `key_bindings.yaml` says every shell sends. A real key, or Command,
 /// dirties the chord so a shortcut is not also a mode switch.
@@ -42,12 +61,68 @@ struct ModifierChord {
   static let shift = 2
   static let alt = 4
 
+  /// Bits currently held. A coalesced flagsChanged must leave this at 0.
+  var modifierBits: Int { down }
+
   mutating func reset() { down = 0; seen = 0; dirty = false }
+
+  /// Match `down` to the modifiers that are actually down. Focus return used to
+  /// zero lastMods and leave `down` stuck, so the next release never completed
+  /// and a later Ctrl+Shift could not switch back.
+  mutating func sync(_ mods: RimeKeys.Mods) {
+    down = Self.bits(mods)
+    seen = 0
+    dirty = false
+  }
+
+  static func bits(_ mods: RimeKeys.Mods) -> Int {
+    var b = 0
+    if mods.contains(.control) { b |= ctrl }
+    if mods.contains(.shift) { b |= shift }
+    if mods.contains(.option) { b |= alt }
+    return b
+  }
 
   mutating func noteKey() { if seen != 0 { dirty = true } }
 
   /// True only on the release that finishes a bare Ctrl+Shift or Alt+Shift.
-  mutating func noteModifier(keyCode: UInt16, down isDown: Bool) -> Bool {
+  /// Pass `mods` so `down` is rewritten from the flags macOS reported. A
+  /// coalesced flagsChanged names only one key; the other bit would otherwise
+  /// stay set. Omit `mods` for the edge-only unit path.
+  mutating func noteModifier(keyCode: UInt16, down isDown: Bool, mods: RimeKeys.Mods? = nil) -> Bool {
+    if let mods { return noteLive(keyCode: keyCode, mods: mods) }
+    return noteEdge(keyCode: keyCode, down: isDown)
+  }
+
+  private mutating func noteLive(keyCode: UInt16, mods: RimeKeys.Mods) -> Bool {
+    let live = Self.bits(mods)
+    let bit = Self.bit(keyCode)
+    let nowDown = bit != 0 && (live & bit) != 0
+    if bit == 0 {
+      if seen != 0 && live != down { dirty = true }
+      down = live
+      if down != 0 { return false }
+      return finish()
+    }
+    if nowDown {
+      if down == 0 { seen = 0; dirty = false }
+      down = live
+      seen |= bit
+      return false
+    }
+    down = live
+    if down != 0 { return false }
+    return finish()
+  }
+
+  private mutating func finish() -> Bool {
+    let hit = !dirty && (seen == Self.ctrl | Self.shift || seen == Self.alt | Self.shift)
+    seen = 0
+    dirty = false
+    return hit
+  }
+
+  private mutating func noteEdge(keyCode: UInt16, down isDown: Bool) -> Bool {
     let bit = Self.bit(keyCode)
     if bit == 0 {
       if seen != 0 { dirty = true }

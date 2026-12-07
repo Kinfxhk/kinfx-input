@@ -276,6 +276,14 @@ final class Engine {
     undrained.insert(s)
     return kx_select_candidate_on_current_page(native(s), Int32(index)) != 0
   }
+  func option(_ s: UInt, _ key: String) -> Bool {
+    alive(s) && kx_option(native(s), key) != 0
+  }
+  func property(_ s: UInt, _ key: String) -> String {
+    guard alive(s), let p = kx_property(native(s), key) else { return "" }
+    defer { free(p) }
+    return String(cString: p)
+  }
   func key(_ s: UInt, _ code: Int32, _ mask: Int32) -> Bool {
     guard alive(s) else { return false }
     undrained.insert(s)

@@ -86,6 +86,8 @@ engine:
 # 混打預設：唔靠切 ascii_mode。
 # - 大寫拉丁／email／URL → recognizer 直出（零切換；例「今日用 API 測試」）
 # - 可選 Shift_L = inline_ascii（臨時西文）；若唔要可喺 custom 改 noop
+# - Shift_R = noop：右 Shift 唔切換。ascii_composer 左右 Shift 共用 shift_key_pressed_，
+#   commit_text 會喺撳一下右 Shift（或者左 Shift 只吞一邊之後 500ms 內）入咗英文。
 # - 持久西文：開關 ascii_mode（Control+Shift+2）或 Fcitx5 切鍵盤
 # 注意：Fcitx5 預設 LShift 可能搶走 rime inline_ascii（見 README／desktop-verify）
 ascii_composer:
@@ -93,7 +95,7 @@ ascii_composer:
   switch_key:
     Caps_Lock: clear
     Shift_L: inline_ascii
-    Shift_R: commit_text
+    Shift_R: noop
     Control_L: noop
     Control_R: noop
 
