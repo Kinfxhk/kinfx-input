@@ -9,6 +9,10 @@
 
 快速示例：`vd` `1` → 好　·　`hello` `␣` → `hello `　·　`of` `⇧` → `of`　·　`openai` `␣` → `OpenAI `
 
+![喺「繁體中文」下面加入輸入法時，會見到「KINFX 速成中英混打」](docs/assets/kinfx-input-add-source.png)
+
+喺 macOS 系統設定加入輸入法：語言揀「繁體中文」，第一個就係「KINFX 速成中英混打」。
+
 ---
 
 ## 支援系統
