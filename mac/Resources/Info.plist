@@ -4,16 +4,28 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_TW</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hant</string>
+		<string>zh-Hant-HK</string>
+		<string>zh_TW</string>
+		<string>zh_HK</string>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>KINFXInput</string>
 	<key>CFBundleIdentifier</key>
 	<string>hk.kinfx.inputmethod.KINFXInput</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<!-- Row title in System Settings is the mode id key in InfoPlist.strings,
+	     not this display name. The display name is the subtitle. Both are
+	     the product name so the mode id is never shown. -->
 	<key>CFBundleName</key>
-	<string>KINFX Input</string>
+	<string>KINFX 速成中英混打</string>
 	<key>CFBundleDisplayName</key>
-	<string>KINFX 速成</string>
+	<string>KINFX 速成中英混打</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

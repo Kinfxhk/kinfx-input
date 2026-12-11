@@ -78,6 +78,11 @@ app)
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VER" "$APP/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VER" "$APP/Contents/Info.plist"
   swift tools/make-icon.swift "$APP/Contents/Resources/KINFX.tiff"
+  # InfoPlist.strings is where TIS looks up the input-mode id. Without it the
+  # System Settings row title is the raw mode identifier.
+  for lproj in Resources/*.lproj; do
+    cp -R "$lproj" "$APP/Contents/Resources/"
+  done
   ENT=Resources/KINFXInput-$FLAVOR.entitlements
   [[ -f $ENT ]] || { echo "unknown flavor $FLAVOR" >&2; exit 2; }
   SIGN=${SIGN_ID:--}
