@@ -1,0 +1,12 @@
+/* System Settings → Keyboard → Input Sources
+   The row title is kTISPropertyLocalizedName of the input mode.
+   HIToolbox resolves that with CFBundleCopyLocalizedString using the
+   mode id as the key and as the fallback, which is why a missing key
+   shows the raw identifier. CFBundleDisplayName is the subtitle.
+   CFBundleName is the parent input method's localized name.
+   tsInputModeMenuIconFileKey is only the icon file.
+   tsInputModeDefaultStateKey is a boolean, not a name. */
+"CFBundleName" = "KINFX 速成中英混打";
+"CFBundleDisplayName" = "KINFX 速成中英混打";
+"hk.kinfx.inputmethod.KINFXInput" = "KINFX 速成中英混打";
+"hk.kinfx.inputmethod.KINFXInput.Hant" = "KINFX 速成中英混打";

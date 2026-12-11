@@ -32,6 +32,6 @@ mac/install-dev.sh --remove      # 移除，輸入法清單還原
 
 ## 已知
 
-- 沒有 Developer ID 的 ad-hoc 簽名，macOS 27 不會讓 `TISEnableInputSource` 生效。`install-dev.sh` 會直接寫入已啟用清單。
+- 沒有 Developer ID 的 ad-hoc 簽名，系統唔會理 `TISEnableInputSource`。`install-dev.sh` 會寫入系統設定實際用嘅已啟用清單（macOS 26 起係第三方輸入法清單），唔會喺 HIToolbox 清單再寫一次，避免輸入法出現兩次。
 - 新裝的輸入法要登出再登入一次，系統才會把按鍵交給它。其他第三方輸入法都有同一個限制。
 - `tools/` 裡面是真機測試用的腳本（cua-driver 在 TextEdit 打真鍵），不會納入 app。

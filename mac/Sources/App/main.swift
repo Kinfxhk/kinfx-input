@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ n: Notification) {
     if CommandLine.arguments.contains("--register") {  // pkg postinstall
+      // Makes the bundle known to Text Input Sources. postinstall rewrites the
+      // enabled-source lists after this returns, so an enable here cannot leave
+      // a second KINFX row behind.
       let url = Bundle.main.bundleURL as CFURL
       print("register", TISRegisterInputSource(url))
       let f = [kTISPropertyInputSourceID as String: "hk.kinfx.inputmethod.KINFXInput.Hant"] as CFDictionary

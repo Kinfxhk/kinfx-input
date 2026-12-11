@@ -23,16 +23,26 @@ while read -r pid cmd; do
     kill "$pid" 2>/dev/null || true
   fi
 done < <(ps -axo pid=,comm= 2>/dev/null || true)
+# Drop Launch Services rows for any other KINFX Input.app (an older install
+# path or a dev build). Those rows show up as extra input sources even when
+# each preference list contains KINFX only once.
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+if [[ -x "$LSREG" ]]; then
+  "$LSREG" -dump 2>/dev/null | grep -E '^path:' | sed -E 's/^path: +//; s/ +\(0x[0-9a-f]+\)$//' \
+    | grep -F 'KINFX Input.app' \
+    | while IFS= read -r p; do
+        [[ "$p" == "$APP" ]] && continue
+        "$LSREG" -u "$p" 2>/dev/null || true
+      done
+fi
 "$BIN" --register || true
-# macOS 26+ ignores TISEnableInputSource for builds without a Developer ID: add the
-# two entries a manual "+" in System Settings would add, once.
-for pair in "com.apple.HIToolbox AppleEnabledInputSources" "com.apple.inputsources AppleEnabledThirdPartyInputSources"; do
-  read -r dom key <<<"$pair"
-  if ! defaults read "$dom" "$key" 2>/dev/null | grep -q "$MODE"; then
-    defaults write "$dom" "$key" -array-add \
-      "<dict><key>Bundle ID</key><string>$ID</string><key>InputSourceKind</key><string>Keyboard Input Method</string></dict>" \
-      "<dict><key>Bundle ID</key><string>$ID</string><key>Input Mode</key><string>$MODE</string><key>InputSourceKind</key><string>Input Mode</string></dict>"
-  fi
-done
+# --register can enable the source, and an older install may already have
+# written KINFX into one or both preference lists. One list is enough:
+# macOS 26+ uses AppleEnabledThirdPartyInputSources, and the same entries in
+# AppleEnabledInputSources make Text Input Sources show the source twice.
+HERE=$(cd "$(dirname "$0")" && pwd)
+if ! "$HERE/normalize-enabled-sources.sh" "$ID" "$MODE"; then
+  echo "KINFX Input: could not normalize input source lists" >&2
+fi
 killall TextInputMenuAgent 2>/dev/null || true
 exit 0

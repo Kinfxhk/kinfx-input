@@ -32,7 +32,7 @@
 1. 下載 [`KINFX-Input-0.1.14-macOS.pkg`](https://github.com/Kinfxhk/kinfx-input/releases/download/v0.1.14/KINFX-Input-0.1.14-macOS.pkg)。
 2. 雙擊安裝。若彈出「無法打開，因為無法驗證開發者」，請**右擊圖示 → 開啟**（未簽名、未公證）。
 3. 安裝完**登出再登入一次**。macOS 要把新輸入法交給系統，第一次一定要重登。
-4. 系統設定 → 鍵盤 → 文字輸入 → 輸入法 → 編輯 → `+` → 中文（繁體）→「**KINFX 速成**」。
+4. 系統設定 → 鍵盤 → 文字輸入 → 輸入法 → 編輯 → `+` → 中文（繁體）→「**KINFX 速成中英混打**」。
 
 安裝位置係你個人嘅 `~/Library/Input Methods`，唔使管理員權限。
 
@@ -277,7 +277,7 @@ ibus restart
 ## 常見問題
 
 **裝完打唔到字？**
-macOS 要登出再登入，並喺系統設定加入「KINFX 速成」；Windows 要喺 `Win+Space` 揀返 KINFX Input；Linux 要 `ibus restart` 再加輸入來源。
+macOS 要登出再登入，並喺系統設定加入「KINFX 速成中英混打」；Windows 要喺 `Win+Space` 揀返 KINFX Input；Linux 要 `ibus restart` 再加輸入來源。
 
 **打中文點解彈咗英文？**
 3 個字母以上嘅常用英文字會優先（見「未解決」第 4 點）。下次按數字揀字，或者喺設定把「英文詞後按空白」改做「只限長詞」。
