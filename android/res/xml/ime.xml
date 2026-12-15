@@ -1,0 +1,5 @@
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="hk.kinfx.input.mobile.Setup" android:supportsSwitchingToNextInputMethod="true">
+    <subtype android:imeSubtypeLocale="zh_HK" android:languageTag="zh-Hant-HK"
+        android:imeSubtypeMode="keyboard" android:isAsciiCapable="true" />
+</input-method>

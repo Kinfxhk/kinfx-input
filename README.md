@@ -1,5 +1,7 @@
 # KINFX Input — 香港速成・中英混打輸入法
 
+**手機測試版：[Android](android/) · [iOS](ios/)**：九字一頁、空格翻頁、觸控選字，展開選字時取代鍵盤，毋須數字揀字。手機版共用速成字表，不依賴 librime。以下安裝包及版本號適用於桌面版。
+
 ![release](https://img.shields.io/github/v/release/Kinfxhk/kinfx-input?label=release)
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)
 

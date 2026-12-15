@@ -1,0 +1,81 @@
+name: KinQuick
+options:
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    MARKETING_VERSION: '0.1.0'
+    CURRENT_PROJECT_VERSION: '6'
+    TARGETED_DEVICE_FAMILY: '1,2'
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: KINFX 速成
+    INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+schemes:
+  KinQuick:
+    build:
+      targets:
+        KinQuick: all
+    test:
+      targets: [TypingTests]
+targets:
+  TypingTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: hk.kinfx.input.ios.tests
+      TEST_TARGET_NAME: KinQuick
+    dependencies:
+      - target: KinQuick
+  KinQuick:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      - path: ../engine/rime/kinfx_assoc.dict.yaml
+        buildPhase: resources
+      - path: ../engine/rime/kinfx_quick.dict.yaml
+        buildPhase: resources
+      - path: ../engine/licenses
+        type: folder
+        buildPhase: resources
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: hk.kinfx.input.ios
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+    dependencies:
+      - target: QuickKeyboard
+        embed: true
+  QuickKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Keyboard
+      - Shared
+      - path: ../engine/rime/kinfx_assoc.dict.yaml
+        buildPhase: resources
+      - path: ../engine/rime/kinfx_quick.dict.yaml
+        buildPhase: resources
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: hk.kinfx.input.ios.keyboard
+      SKIP_INSTALL: YES
+      APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: KINFX 速成
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).Controller
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrimaryLanguage: zh-Hant-HK
+            PrefersRightToLeft: false
+            RequestsOpenAccess: false
