@@ -23,8 +23,12 @@ public final class AssociationTest {
    assert on-off==h+gap;
    for(int i=0;i<4;i++)assert off-i*(h+gap)==on-(i+1)*(h+gap);
   }
-  assert KeyboardLayout.control(true,false,7)==1 && KeyboardLayout.control(true,false,8)==2;
-  for(int i=0;i<9;i++)assert KeyboardLayout.control(false,false,i)==0 && KeyboardLayout.control(true,true,i)==0;
+  for(boolean left:new boolean[]{false,true}) for(int i=0;i<9;i++) {
+    int expected=i==(left?1:7)?1:i==(left?0:8)?2:0;
+    assert KeyboardLayout.control(true,false,i,left)==expected;
+    assert KeyboardLayout.control(false,false,i,left)==0;
+    assert KeyboardLayout.control(true,true,i,left)==0;
+  }
   assert !KeyboardLayout.tap(true,0,0,9) && KeyboardLayout.tap(false,18,12,30) && !KeyboardLayout.tap(false,30,0,30);
   assert Associations.nearest(8,3)==-1 && Associations.nearest(2,9)==2 && Associations.nearest(1,0)==-1;
   System.out.println("Association parity: "+ref.size()+" keys / "+count+" ordered suffixes, paging, reset and hit tests passed");

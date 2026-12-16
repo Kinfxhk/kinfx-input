@@ -4,6 +4,7 @@ final class Board: UIView {
   var insert: (String) -> Void = { _ in }, erase: () -> Void = {}, move: (Int) -> Void = { _ in },
     switchSystem: () -> Void = {}
   var vertical: (Int) -> Void = { _ in }, marked: ((String) -> Void)?
+  var remainingRight: () -> Int? = { nil }
   var needsSwitch = false
   var bindSwitch: ((UIButton) -> Void)?
   private let q = Quick(
@@ -20,6 +21,7 @@ final class Board: UIView {
   // Fade the deck only. Keycaps and touch targets stay fully opaque.
   private let deck = UIView()
   private let fade = CAGradientLayer()
+  private let pageHint = CAGradientLayer()
   private var panel: Preferences?
   private var palette = Palette.presets[Palette.index]
   private var dragged = false
@@ -33,6 +35,7 @@ final class Board: UIView {
       })
     keys.forEach { $0.isHidden = true }
     grid?.isHidden = true
+    pageHint.isHidden = true
     panel = pane
     addSubview(pane)
     setNeedsLayout()
@@ -59,6 +62,10 @@ final class Board: UIView {
     deck.isUserInteractionEnabled = false
     deck.layer.mask = fade
     addSubview(deck)
+    pageHint.startPoint = CGPoint(x: 1, y: 0.5)
+    pageHint.endPoint = CGPoint(x: 0, y: 0.5)
+    pageHint.locations = [0, 0.45, 1]
+    layer.addSublayer(pageHint)
     layer.cornerCurve = .continuous
     // Some hosts place our first row flush with the system arc, others inset it.
     // Clip the entire composition, including the first candidate highlight.
@@ -115,10 +122,10 @@ final class Board: UIView {
         let i = Int(id.utf8.first!) - 97
         let hints = Palette.showHints
         title =
-          english
+          (english || shift > 0)
           ? (shift > 0 ? id.uppercased() : id)
           : String(roots[i]) + (hints ? "\n" + id.uppercased() : "")
-        size = english ? 23 : (hints ? 16 : 21)
+        size = (english || shift > 0) ? 23 : (hints ? 16 : 21)
       } else {
         switch id {
         case "next":
@@ -240,7 +247,7 @@ final class Board: UIView {
         if digits { row("1234567890".map(String.init)) }
         row("qwertyuiop".map(String.init))
         row("asdfghjkl".map(String.init))
-        row((english ? ["shift"] : []) + "zxcvbnm".map(String.init) + ["del"])
+        row(["shift"] + "zxcvbnm".map(String.init) + ["del"])
       }
       if !expanded {
         row(
@@ -297,6 +304,7 @@ final class Board: UIView {
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
     if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+      refresh()
       setNeedsLayout()
     }
   }
@@ -336,21 +344,18 @@ final class Board: UIView {
     for (i, line) in rows.enumerated() {
       let letters =
         !emoji && symbols == 0 && !numeric && !expanded && i >= firstLetter && i <= firstLetter + 2
-      let third = letters && !english && i == firstLetter + 2
       let margin: CGFloat = i == 0 ? 0 : 3.5
       let pitch = (r.width - 2 * margin) / 10
       let inset = margin + (letters && i == firstLetter + 1 ? pitch / 2 : 0)
-      let leading: CGFloat = third ? pitch * 0.85 : 0
       let weights: [CGFloat] = line.map { b in
         switch b.accessibilityIdentifier {
         case "space": return needsSwitch ? 4.9 : 5.4
-        case "del" where third: return 1.3
         case "?123", "ABC", "enter", "shift", "del": return 1.32
         default: return 1
         }
       }
-      var x = r.minX + inset + leading
-      let scale = (r.width - 2 * inset - leading) / weights.reduce(0, +)
+      var x = r.minX + inset
+      let scale = (r.width - 2 * inset) / weights.reduce(0, +)
       for (j, b) in line.enumerated() {
         let w = weights[j] * scale
         b.frame =
@@ -366,6 +371,10 @@ final class Board: UIView {
         x += w
       }
     }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if slots.count == 9 { pageHint.frame = slots[6].frame.union(slots[8].frame) }
+    CATransaction.commit()
     if let g = grid {
       g.frame = CGRect(x: r.minX, y: r.minY + h, width: r.width, height: 4 * h)
       let w = r.width / 9
@@ -377,16 +386,24 @@ final class Board: UIView {
   }
   private func refresh() {
     let page = q.visible
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pageHint.isHidden = panel != nil || expanded || slots.count != 9 || q.pages <= 1
+    let tint = palette.sea.resolvedColor(with: traitCollection)
+    pageHint.colors = [CGFloat(0.13), 0.065, 0].map { tint.withAlphaComponent($0).cgColor }
+    CATransaction.commit()
+    let left = UserDefaults.standard.bool(forKey: "controlsLeft")
     for (i, b) in slots.enumerated() {
       b.backgroundColor = i == 0 && !page.isEmpty ? palette.selected : .clear
       b.setTitleColor(i == 0 ? palette.sea : palette.text, for: .normal)
-      let control = q.idle && i >= 7
-      b.accessibilityIdentifier = control ? (i == 7 ? "settings" : "dismiss") : "slot\(i)"
+      let gear = i == (left ? 1 : 7)
+      let control = q.idle && (gear || i == (left ? 0 : 8))
+      b.accessibilityIdentifier = control ? (gear ? "settings" : "dismiss") : "slot\(i)"
       b.setImage(
-        control ? UIImage(systemName: i == 7 ? "gearshape" : "keyboard.chevron.compact.down") : nil,
+        control ? UIImage(systemName: gear ? "gearshape" : "keyboard.chevron.compact.down") : nil,
         for: .normal)
       b.tintColor = palette.subtle.withAlphaComponent(0.76)
-      b.accessibilityLabel = control ? (i == 7 ? "鍵盤設定" : "收起鍵盤") : nil
+      b.accessibilityLabel = control ? (gear ? "鍵盤設定" : "收起鍵盤") : nil
       b.setTitle(i < page.count ? page[i] : "", for: .normal)
     }
     if let enter = keys.first(where: { $0.accessibilityIdentifier == "enter" }) {
@@ -406,7 +423,7 @@ final class Board: UIView {
           ? (q.pages > 1
             ? "\(q.suggesting ? "關聯" : "換頁") · \(q.page+1)/\(q.pages)"
             : q.raw.isEmpty ? "關聯" : q.raw)
-          : (!q.raw.isEmpty ? q.raw : (english ? "EN" : "速"))), for: .normal)
+          : (!q.raw.isEmpty ? q.raw : ((english || shift > 0) ? "EN" : "速"))), for: .normal)
   }
   private func commit(_ text: String) {
     q.flush()
@@ -456,7 +473,7 @@ final class Board: UIView {
       build()
       return
     }
-    if q.suggesting && ["del", "enter", "shift"].contains(id) {
+    if q.suggesting && ["del", "enter"].contains(id) {
       q.flush()
       refresh()
       return
@@ -477,6 +494,7 @@ final class Board: UIView {
       shift = 0
       build()
     case "shift":
+      if q.suggesting { q.flush() }
       let now = CACurrentMediaTime()
       shift = shift == 1 && now - lastShift < 0.38 ? 2 : (shift == 0 ? 1 : 0)
       lastShift = now
@@ -504,8 +522,8 @@ final class Board: UIView {
     default:
       if id.count == 1 && abc.contains(id) && !emoji {
         let c = shift > 0 ? id.uppercased() : id
-        if english {
-          insert(c)
+        if english || shift > 0 {
+          commit(q.raw + c)
         } else {
           q.add(c)
           marked?(q.raw)
@@ -562,7 +580,6 @@ final class Board: UIView {
       if id == "space" {
         self.held = true
         self.origin = self.current
-        self.flush()
         self.refresh()
       }
       if id == "del" {
@@ -634,10 +651,18 @@ final class Board: UIView {
       let x = Int(dx / 11)
       let y = Int(dy / 19)
       if abs(y) > abs(x) {
+        flush()
         vertical(y)
         origin = current
       } else if x != 0 {
-        move(x)
+        // Consume overtravel even at the end so reversing immediately works.
+        // Some editors return nil rather than an empty suffix. Protect marked text
+        // in that case, but allow ordinary navigation in context-limited fields.
+        let step = x > 0 ? min(x, remainingRight() ?? (q.idle ? x : 0)) : x
+        if step != 0 {
+          if !q.idle { flush() }
+          move(step)
+        }
         origin = current
       }
     } else if held && pending != "?123" {

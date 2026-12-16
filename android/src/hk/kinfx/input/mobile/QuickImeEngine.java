@@ -129,6 +129,11 @@ public final class QuickImeEngine {
             return ActionResult.commit(String.valueOf(typed));
         }
 
+        if (upper) {
+            String literal = rawComposing.toString() + typed;
+            clearComposingState();
+            return ActionResult.commit(literal);
+        }
         rawComposing.append(typed);
         refreshCandidates();
         return ActionResult.composing(getComposingDisplay());

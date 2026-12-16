@@ -85,7 +85,7 @@ public final class QuickService extends InputMethodService {
     private TextView spaceKey, enterKey;
     private String enterCaption;
     private View divider;
-    private boolean hints;
+    private boolean hints, controlsLeft;
     private String spaceCaption;
     private final TextView[] slots = new TextView[QuickImeEngine.PAGE_SIZE];
     private LinearLayout candidateRow;
@@ -203,7 +203,18 @@ public final class QuickService extends InputMethodService {
                     }
                 });
 
-        candidateRow = new LinearLayout(this);
+        candidateRow = new LinearLayout(this) {
+            private final GradientDrawable hint = new GradientDrawable();
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                if (engine.pageCount() <= 1 || engine.isCandidateGridExpanded()) return;
+                int tint = (darkTheme ? colorTextSecondary : colorAccent) & 0xffffff;
+                hint.setOrientation(GradientDrawable.Orientation.RIGHT_LEFT);
+                hint.setColors(new int[]{0x21000000 | tint, 0x11000000 | tint, tint});
+                hint.setBounds(getWidth()*2/3, 0, getWidth(), getHeight());
+                hint.draw(canvas);
+            }
+        };
         candidateRow.setBackgroundColor(colorStripBg);
         candidateRow.setBaselineAligned(false);
         for (int i = 0; i < slots.length; i++) {
@@ -428,6 +439,7 @@ public final class QuickService extends InputMethodService {
 
         int theme=getSharedPreferences("keyboard", MODE_PRIVATE).getInt("theme",0);
         if (theme!=0) darkTheme=theme!=2 && theme!=4 && theme!=8;
+        controlsLeft=getSharedPreferences("keyboard", MODE_PRIVATE).getBoolean("controlsLeft",false);
         hints=getSharedPreferences("keyboard", MODE_PRIVATE).getBoolean("bilingualKeycaps",true);
         if (darkTheme) {
             colorSurface = Color.rgb(24, 26, 30);
@@ -510,11 +522,26 @@ public final class QuickService extends InputMethodService {
             lines[i]=new LinearLayout(this);
             settingsPanel.addView(lines[i],new LinearLayout.LayoutParams(-1,0,1));
         }
-        TextView title=option("鍵盤設定",null);title.setBackgroundColor(colorSurface);title.setClickable(false);
+        TextView title=option("功能鍵位置",null);title.setBackgroundColor(colorSurface);title.setClickable(false);
         title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        title.setSingleLine();
+        title.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,TypedValue.COMPLEX_UNIT_DIP);
         lines[0].addView(title);
+        for (boolean left : new boolean[]{true,false}) {
+            TextView side = option(left ? "置左" : "置右", v -> {
+                controlsLeft = left;
+                prefs.edit().putBoolean("controlsLeft",left).apply();
+                showSettings();
+            });
+            side.setSelected(controlsLeft == left);
+            if (side.isSelected()) {
+                side.setTextColor(colorTextOnAccent);
+                side.setBackground(makeRoundedSelector(colorAccent,colorAccentPressed,dp(10)));
+            }
+            lines[0].addView(side);
+        }
         lines[0].addView(option("完成",v->{optionsOpen=false;renderedPage=null;refreshUi();}));
-        TextView done=(TextView)lines[0].getChildAt(1);
+        TextView done=(TextView)lines[0].getChildAt(3);
         done.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);done.setBackgroundColor(colorSurface);
         done.setTextColor(darkTheme?colorTextPrimary:colorAccent);
         android.widget.Switch toggle=new android.widget.Switch(this);
@@ -578,11 +605,12 @@ public final class QuickService extends InputMethodService {
     }
 
     private void renderCandidateStrip() {
+        candidateRow.invalidate();
         List<String> list = engine.getCandidates();
         int start = engine.pageStart();
         for (int i = 0; i < slots.length; i++) {
             String value = start + i < list.size() ? list.get(start + i) : "";
-            int control=KeyboardLayout.control(engine.idle(),engine.isPasswordMode(),i);
+            int control=KeyboardLayout.control(engine.idle(),engine.isPasswordMode(),i,controlsLeft);
             if(control==1)value="⚙";
             if(control==2)value="⌄";
             boolean highlight = i == 0 && !list.isEmpty();
@@ -607,7 +635,7 @@ public final class QuickService extends InputMethodService {
 
     private void selectSlot(int index) {
         if(engine.idle()) {
-            int control=KeyboardLayout.control(true,engine.isPasswordMode(),index);
+            int control=KeyboardLayout.control(true,engine.isPasswordMode(),index,controlsLeft);
             if(control==1) showSettings();
             if(control==2) requestHideSelf(0);
             return;
@@ -879,7 +907,7 @@ public final class QuickService extends InputMethodService {
         final String comma = ",";
         r4.addView(makeSymbolKey(comma, 1.0f, true, false));
 
-        String spaceLabel = passwordMode ? " " : (showRadicals ? "\u901F\u6210" : "EN");
+        String spaceLabel = passwordMode ? " " : (showRadicals && !upper ? "\u901F\u6210" : "EN");
         float spaceWeight = quickAllowed ? 3.7f : 5.0f;
         r4.addView(makeSpaceKey(spaceLabel, spaceWeight, true));
 
@@ -1022,7 +1050,7 @@ public final class QuickService extends InputMethodService {
             final char lowerLetter, boolean showRadicals, boolean upper, boolean addLeftMargin) {
         String latin = String.valueOf(upper ? Character.toUpperCase(lowerLetter) : lowerLetter);
         View keyView;
-        if (showRadicals) {
+        if (showRadicals && !upper) {
             FrameLayout cell = new FrameLayout(this);
             cell.setBackground(makeRoundedSelector(colorKeyBg, colorKeyPressed, keyRadiusPx));
 
@@ -1412,8 +1440,6 @@ public final class QuickService extends InputMethodService {
             }
             held = true;
             if (choices == null) {
-                finishPendingCode();
-                refreshUi();
                 startX = latestX;
                 startY = latestY;
                 drag = new KeyDrag(dp(11), dp(19));
@@ -1462,9 +1488,10 @@ public final class QuickService extends InputMethodService {
             key.setPressed(false);
             if (menu != null) bodyHost.removeView(menu);
             menu = null;
-            if (held && choices == null) key.setText(label);
+            boolean restore = held && choices == null;
             held = false;
             activeHold = null;
+            if (restore && key == spaceKey) renderCandidateStrip();
         }
 
         @Override public boolean onTouch(View v, MotionEvent event) {
@@ -1495,6 +1522,18 @@ public final class QuickService extends InputMethodService {
                 }
             } else if (choices == null) {
                 int n = drag.move(x, y);
+                // Consume excess drag, not the pending code, at the right boundary.
+                if (!drag.vertical && n > 0 && !engine.isPasswordMode()) {
+                    InputConnection ic = getCurrentInputConnection();
+                    CharSequence tail = ic == null ? null : ic.getTextAfterCursor(n * 2, 0);
+                    if (tail != null) n = Math.min(n, Character.codePointCount(tail, 0, tail.length()));
+                    else if (!engine.idle()) n = 0;
+                }
+                if (n != 0 && !engine.idle()) {
+                    finishPendingCode();
+                    engine.clearComposingState();
+                    refreshUi();
+                }
                 int code = drag.vertical ? (n < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN)
                         : (n < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
                 for (int i = 0; i < Math.abs(n); i++) sendDownUpKeyEvents(code);

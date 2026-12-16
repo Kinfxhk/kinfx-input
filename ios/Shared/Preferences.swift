@@ -65,7 +65,15 @@ final class Preferences: UIView {
     done.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
     done.contentHorizontalAlignment = .right
     done.widthAnchor.constraint(equalToConstant: 52).isActive = true
-    let header = UIStackView(arrangedSubviews: [label("鍵盤設定"), done])
+    let side = UISegmentedControl(items: ["置左", "置右"])
+    side.accessibilityLabel = "設定及收起鍵位置"
+    side.selectedSegmentIndex = UserDefaults.standard.bool(forKey: "controlsLeft") ? 0 : 1
+    side.addAction(UIAction { [weak side] _ in
+      guard let side else { return }
+      UserDefaults.standard.set(side.selectedSegmentIndex == 0, forKey: "controlsLeft")
+    }, for: .valueChanged)
+    side.widthAnchor.constraint(equalToConstant: 120).isActive = true
+    let header = UIStackView(arrangedSubviews: [label("功能鍵位置"), side, done])
     header.alignment = .center
     stack.addArrangedSubview(header)
     let prefs = UserDefaults.standard

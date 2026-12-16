@@ -246,21 +246,21 @@ public final class QuickImeTests {
         engine.onShiftKey();
         assertEquals(InputMode.ShiftState.ONCE, engine.getShiftState(), "shift once");
 
-        engine.onLetterKey('h');
-        assertEquals(InputMode.ShiftState.OFF, engine.getShiftState(), "shift once resets after letter");
-        engine.onLetterKey('i');
-        assertEquals("Hi", engine.getRawComposing(), "capitalized Hi");
-        assertEquals(0, engine.getCandidates().size(), "capitalized mixed English bypasses Chinese collision");
-        assertEquals("Hi ", engine.onSpaceKey().commitText, "space commits Hi + space");
+        assertEquals("H", engine.onLetterKey('h').commitText, "direct capital");
+        assertEquals(InputMode.ShiftState.OFF, engine.getShiftState(), "once resets");
+        engine.onLetterKey('v');
+        assertEquals("v", engine.getRawComposing(), "back to Quick");
+        engine.onShiftKey();
+        assertEquals("vD", engine.onLetterKey('d').commitText, "retain prefix");
 
         // Caps lock (double tap shift)
         engine.onShiftKey();
         engine.onShiftKey();
         assertEquals(InputMode.ShiftState.LOCKED, engine.getShiftState(), "shift locked");
-        engine.onLetterKey('o');
-        engine.onLetterKey('k');
+        assertEquals("O", engine.onLetterKey('o').commitText, "locked O");
+        assertEquals("K", engine.onLetterKey('k').commitText, "locked K");
         assertEquals(InputMode.ShiftState.LOCKED, engine.getShiftState(), "shift remains locked");
-        assertEquals("OK", engine.onRawEnglishChipTap().commitText, "raw chip OK");
+        assertTrue(engine.idle(), "caps commits immediately");
         engine.onShiftKey();
         assertEquals(InputMode.ShiftState.OFF, engine.getShiftState(), "third shift unlocks");
     }

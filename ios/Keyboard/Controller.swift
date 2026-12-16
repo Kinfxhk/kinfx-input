@@ -20,6 +20,9 @@ final class Controller: UIInputViewController {
     ])
     board.insert = { [weak self] s in self?.textDocumentProxy.insertText(s) }
     board.erase = { [weak self] in self?.textDocumentProxy.deleteBackward() }
+    board.remainingRight = { [weak self] in
+      self?.textDocumentProxy.documentContextAfterInput?.count
+    }
     board.move = { [weak self] n in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: n)
     }
     board.marked = { [weak self] s in

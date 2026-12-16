@@ -28,6 +28,25 @@ final class Typing: XCTestCase {
     k("slot6").tap()
     XCTAssertEqual(k("slot0").label, "女")
   }
+  func testQuickShift() {
+    let app = XCUIApplication()
+    app.launch()
+    func k(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+    guard k("shift").waitForExistence(timeout: 3) else { return XCTFail("No Quick Shift") }
+    k("shift").tap()
+    XCTAssertEqual(k("v").label, "V")
+    let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    shot.name = "QuickShift"; shot.lifetime = .keepAlways; add(shot)
+    k("v").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "V")
+    XCTAssertTrue(k("v").label.contains("女"))
+    k("v").tap(); k("d").tap(); k("slot0").tap()
+    k("shift").doubleTap(); k("o").tap(); k("k").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "V好OK")
+    k("shift").tap()
+    k("v").tap(); k("shift").tap(); k("d").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "V好OKvD")
+  }
   func testSingleLetter() {
     let app = XCUIApplication()
     app.launch()
@@ -78,7 +97,7 @@ final class Typing: XCTestCase {
     func k(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
     XCTAssertTrue(k("q").waitForExistence(timeout: 4))
     XCTAssertTrue(k("q").label.contains("手") && k("q").label.contains("Q"))
-    XCTAssertFalse(k("shift").exists)
+    XCTAssertTrue(k("shift").exists)
     XCTAssertGreaterThan(k("w").frame.minX - k("q").frame.maxX, 5)
     XCTAssertGreaterThan(k("space").frame.width, app.frame.width * 0.45)
     let image = XCTAttachment(screenshot: app.screenshot())

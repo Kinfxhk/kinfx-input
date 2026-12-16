@@ -112,6 +112,10 @@ private final class DemoViewController: UIViewController, UITextViewDelegate {
       self.updateEditorState()
     }
 
+    board.remainingRight = { [weak self] in
+      guard let view = self?.textView, let end = view.selectedTextRange?.end else { return 0 }
+      return max(0, view.offset(from: end, to: view.endOfDocument))
+    }
     board.move = { [weak self] (offset: Int) in
       self?.moveCursor(by: offset)
     }

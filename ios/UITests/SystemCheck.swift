@@ -14,12 +14,12 @@ final class SystemCheck: XCTestCase {
     guard field.waitForExistence(timeout: 2) else { throw XCTSkip("No settings search field") }
     field.tap()
     for _ in 0..<9 {
-      if settings.buttons["slot0"].waitForExistence(timeout: 0.75) { break }
+      if settings.buttons["settings"].waitForExistence(timeout: 0.75) { break }
       let globe = settings.buttons["Next keyboard"].firstMatch
       guard globe.exists else { break }
       globe.tap()
     }
-    XCTAssertTrue(settings.buttons["slot0"].exists)
+    XCTAssertTrue(settings.buttons["settings"].exists)
     let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     shot.name = "SettingsHost"
     shot.lifetime = .keepAlways
@@ -33,13 +33,30 @@ final class SystemCheck: XCTestCase {
     app.launch()
     app.buttons["切換系統鍵盤"].firstMatch.tap()
     for _ in 0..<9 {
-      if app.buttons["slot0"].waitForExistence(timeout: 0.75) { break }
+      if app.buttons["settings"].waitForExistence(timeout: 0.75) { break }
       let globe = app.buttons["Next keyboard"].firstMatch
       if !globe.waitForExistence(timeout: 1) { break }
       globe.tap()
     }
     func k(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
     XCTAssertTrue(k("settings").exists)
+    k("settings").tap()
+    guard k("置左").exists else { return XCTFail("Missing placement control") }
+    k("置左").tap()
+    k("done").tap()
+    XCTAssertLessThan(k("dismiss").frame.midX, k("settings").frame.midX)
+    XCTAssertLessThan(k("settings").frame.midX, k("slot2").frame.midX)
+    let left = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    left.name = "LeftTools"; left.lifetime = .keepAlways; add(left)
+    k("v").tap()
+    XCTAssertFalse(k("settings").exists)
+    XCTAssertEqual(k("slot0").label, "女")
+    k("del").tap()
+    k("settings").tap()
+    XCTAssertTrue(k("置左").isSelected)
+    k("置右").tap()
+    k("done").tap()
+    XCTAssertLessThan(k("settings").frame.midX, k("dismiss").frame.midX)
     k("settings").tap()
     let previous = (0..<9).first { k("theme\($0)").isSelected } ?? 0
     for i in [6, 7, 8, 0] {
@@ -83,5 +100,20 @@ final class SystemCheck: XCTestCase {
     add(rawPreview)
     k("enter").tap()
     XCTAssertEqual(app.textViews.firstMatch.value as? String, "好vVvd")
+    let space = k("space").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    func slide(_ x: CGFloat) {
+      space.press(forDuration: 0.55, thenDragTo: space.withOffset(CGVector(dx: x, dy: 0)))
+    }
+    slide(-135)
+    k("v").tap(); k("slot1").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "v好vVvd")
+    slide(135)
+    k("v").tap(); k("d").tap()
+    XCTAssertEqual(k("slot0").label, "好")
+    slide(135)
+    XCTAssertTrue(k("space").exists)
+    XCTAssertEqual(k("slot0").label, "好", "Rightward overscroll at document end lost composition")
+    k("slot0").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "v好vVvd好")
   }
 }
