@@ -5,6 +5,13 @@ precondition(LineMove.offset("a", "bc\ndef", 1) == 4)
 precondition(Emoji.groups.count == 8 && Emoji.groups.allSatisfy { $0.count == 32 })
 let q = Quick(try String(contentsOfFile: "../engine/rime/kinfx_quick.dict.yaml", encoding: .utf8))
 precondition(q.table.count == 697 && q.table.values.reduce(0) { $0 + $1.count } == 26317)
+for scalar in "abcdefghijklmnopqrstuvwxyz" {
+  let code = String(scalar)
+  q.add(code)
+  let chinese = q.table[code] ?? []
+  precondition(q.visible == chinese + [code, code.uppercased()], "Single letter candidates")
+  precondition(q.take(chinese.count) == code && q.idle)
+}
 for _ in 0..<1000 {
   q.add("v")
   q.add("d")

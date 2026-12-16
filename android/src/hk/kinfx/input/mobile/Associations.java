@@ -19,5 +19,5 @@ final class Associations {
     List<String> lookup(String s) {
         return s.isEmpty()?Collections.emptyList():table.getOrDefault(s.codePointBefore(s.length()),Collections.emptyList());
     }
-    static int nearest(int index,int count) {return index<0 || index>=9 ? -1 : Math.min(index,count-1);}
+    static int nearest(int index,int count) {return index<0 || index>=9 || index>=count ? -1 : index;}
 }

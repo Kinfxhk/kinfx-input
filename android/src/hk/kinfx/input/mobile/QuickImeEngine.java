@@ -139,7 +139,8 @@ public final class QuickImeEngine {
             return ActionResult.none();
         }
         String picked = candidates.get(index);
-        boolean suggest = !suggesting() && !isPasswordMode() && isQuickModeAllowed();
+        boolean literal = rawComposing.length() == 1 && rawComposing.toString().equalsIgnoreCase(picked);
+        boolean suggest = !literal && !suggesting() && !isPasswordMode() && isQuickModeAllowed();
         clearComposingState();
         if (suggest) candidates = associations.lookup(picked);
         return ActionResult.commit(picked);
@@ -364,7 +365,14 @@ public final class QuickImeEngine {
             candidateGridExpanded = false;
             return;
         }
-        candidates = dictionary.lookup(rawComposing.toString());
+        String raw = rawComposing.toString();
+        candidates = dictionary.lookup(raw);
+        if (raw.length() == 1) {
+            List<String> options = new java.util.ArrayList<>(candidates);
+            options.add(raw);
+            options.add(raw.toUpperCase(java.util.Locale.ROOT));
+            candidates = Collections.unmodifiableList(options);
+        }
         if (candidates.isEmpty()) {
             candidateGridExpanded = false;
         }

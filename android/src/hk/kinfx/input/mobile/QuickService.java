@@ -69,7 +69,7 @@ public final class QuickService extends InputMethodService {
 
     private int colorSurface;
     private int colorStripBg;
-    private int colorDivider;
+    private int colorDivider, navigationSurface;
     private int colorKeyBg;
     private int colorKeyPressed;
     private int colorFuncKeyBg;
@@ -82,7 +82,10 @@ public final class QuickService extends InputMethodService {
     private int colorTextOnAccent;
 
     private LinearLayout rootView;
-    private TextView spaceKey;
+    private TextView spaceKey, enterKey;
+    private String enterCaption;
+    private View divider;
+    private boolean hints;
     private String spaceCaption;
     private final TextView[] slots = new TextView[QuickImeEngine.PAGE_SIZE];
     private LinearLayout candidateRow;
@@ -99,7 +102,7 @@ public final class QuickService extends InputMethodService {
 
     private boolean numberRow, optionsOpen;
     private LinearLayout settingsPanel;
-    private static final String[] THEMES={"跟隨系統","靛夜","櫻花","松林","iOS 淺色","iOS 深色"};
+    private static final String[] THEMES={"跟隨系統","靛夜","櫻花","松林","iOS 淺色","iOS 深色","Terminal","Nord","Solar"};
     private float deleteStart;
     private int deleteSpeed = 1;
     private boolean backspaceHeld = false;
@@ -145,7 +148,24 @@ public final class QuickService extends InputMethodService {
         resolveMetricsAndPalette();
 
         rootView = new LinearLayout(this) {
+            private final GradientDrawable inset = new GradientDrawable();
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                if (navigationSurface == colorSurface || getPaddingBottom() == 0) return;
+                inset.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+                inset.setColors(new int[]{colorSurface, navigationSurface, navigationSurface});
+                inset.setBounds(0, getHeight()-getPaddingBottom(), getWidth(), getHeight());
+                inset.draw(canvas);
+            }
             @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+                // Extend the candidate strip into the padding above the first row.
+                if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && !emojiOpen && !optionsOpen
+                        && !engine.isCandidateGridExpanded() && !engine.getCandidates().isEmpty()
+                        && ev.getY() >= candidateRow.getBottom() && ev.getY() < candidateRow.getBottom()+dp(3)) {
+                    MotionEvent down = MotionEvent.obtain(ev);
+                    down.setLocation(ev.getX(),candidateRow.getBottom()-1);
+                    try { return super.dispatchTouchEvent(down); } finally { down.recycle(); }
+                }
                 // Batch a deferred tap with the next key. Otherwise the editor may
                 // report a stale selection between the commit and new composition.
                 boolean overlap = ev.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
@@ -202,7 +222,7 @@ public final class QuickService extends InputMethodService {
         rootView.addView(candidateRow, -1, dp(landscape ? 36 : 42));
 
         // Subtle 1px divider
-        View divider = new View(this);
+        divider = new View(this);
         divider.setBackgroundColor(colorDivider);
         rootView.addView(
                 divider,
@@ -404,10 +424,11 @@ public final class QuickService extends InputMethodService {
         keyGapPx = dp(landscape ? 4 : 4);
         bodyPadVPx = dp(landscape ? 4 : 6);
         bodyPadHPx = dp(4);
-        keyRadiusPx = dp(6);
+        keyRadiusPx = dp(9);
 
         int theme=getSharedPreferences("keyboard", MODE_PRIVATE).getInt("theme",0);
-        if (theme!=0) darkTheme=theme!=2 && theme!=4;
+        if (theme!=0) darkTheme=theme!=2 && theme!=4 && theme!=8;
+        hints=getSharedPreferences("keyboard", MODE_PRIVATE).getBoolean("bilingualKeycaps",true);
         if (darkTheme) {
             colorSurface = Color.rgb(24, 26, 30);
             colorStripBg = Color.rgb(30, 33, 38);
@@ -443,11 +464,27 @@ public final class QuickService extends InputMethodService {
                 {0xfff3dfe7,0xfffff9fc,0xffe8c7d5,0xffa63364,0xfff7bcd8,0xff492037,0xff844960},
                 {0xff122923,0xff24463c,0xff19372f,0xff32704e,0xff325e46,0xfff3fff6,0xffb3d3bc},
                 {0xffd1d5db,0xffffffff,0xffadb3bc,0xff007aff,0xffe5efff,0xff111113,0xff575b61},
-                {0xff242426,0xff555558,0xff38383b,0xff007aff,0xff343f50,0xffffffff,0xffe0e0e4}};
+                {0xff242426,0xff555558,0xff38383b,0xff007aff,0xff343f50,0xffffffff,0xffe0e0e4},
+                {0xff090e0d,0xff18231f,0xff223b31,0xff136740,0xff164832,0xffe2ffed,0xff76edac},
+                {0xff222939,0xff36435b,0xff2b354b,0xff24577d,0xff234964,0xfff1f5ff,0xff97e5ff},
+                {0xffe6dfca,0xfffff9e7,0xfff5edda,0xff006865,0xffc3e5da,0xff243d43,0xff985000}};
             int[] c=colors[theme];
             colorSurface=colorStripBg=c[0];colorKeyBg=c[1];colorFuncKeyBg=colorDivider=c[2];
-            colorAccent=c[3];colorAccentSoft=colorKeyPressed=colorFuncKeyPressed=c[4];
+            colorAccent=colorAccentPressed=c[3];colorAccentSoft=colorKeyPressed=colorFuncKeyPressed=c[4];
             colorTextPrimary=c[5];colorTextSecondary=c[6];
+        }
+        // Android 15 can force navigation icon contrast from the host, not the IME.
+        // Blend only the inset, never the keys or candidate hit areas.
+        boolean night = (cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        navigationSurface = night == darkTheme ? colorSurface : (night ? 0xff27282a : 0xffe8ebf0);
+        android.view.Window window = getWindow() == null ? null : getWindow().getWindow();
+        if (window != null) {
+            window.setNavigationBarColor(navigationSurface);
+            if (Build.VERSION.SDK_INT >= 29) window.setNavigationBarContrastEnforced(false);
+            View decor = window.getDecorView();
+            int light = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int flags = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(night ? flags & ~light : flags | light);
         }
     }
 
@@ -468,8 +505,8 @@ public final class QuickService extends InputMethodService {
         bodyHost.addView(settingsPanel,new FrameLayout.LayoutParams(-1,-1));
         android.content.SharedPreferences prefs=getSharedPreferences("keyboard",MODE_PRIVATE);
         settingsPanel.setPadding(dp(11),0,dp(11),0);
-        LinearLayout[] lines=new LinearLayout[4];
-        for(int i=0;i<4;i++) {
+        LinearLayout[] lines=new LinearLayout[5];
+        for(int i=0;i<lines.length;i++) {
             lines[i]=new LinearLayout(this);
             settingsPanel.addView(lines[i],new LinearLayout.LayoutParams(-1,0,1));
         }
@@ -484,20 +521,27 @@ public final class QuickService extends InputMethodService {
         toggle.setText("數字列");toggle.setTextColor(colorTextPrimary);toggle.setChecked(numberRow);
         toggle.setPadding(dp(3),0,dp(3),0);
         toggle.setOnCheckedChangeListener((v,on)->{numberRow=on;prefs.edit().putBoolean("numberRow",on).apply();});
-        lines[1].addView(toggle,-1,-1);
+        lines[1].addView(toggle,new LinearLayout.LayoutParams(0,-1,1));
+        android.widget.Switch letters=new android.widget.Switch(this);
+        letters.setText("英文提示"); letters.setTextColor(colorTextPrimary); letters.setChecked(hints);
+        letters.setOnCheckedChangeListener((v,on)->{
+            hints=on; prefs.edit().putBoolean("bilingualKeycaps",on).apply();
+        });
+        lines[1].addView(letters,new LinearLayout.LayoutParams(0,-1,1));
         for(int i=0;i<THEMES.length;i++) {
             final int t=KeyboardLayout.THEME_ORDER[i];
             boolean selected=prefs.getInt("theme",0)==t;
             TextView tile=option(THEMES[t],v->{
                 prefs.edit().putInt("theme",t).apply();resolveMetricsAndPalette();
                 rootView.setBackgroundColor(colorSurface);candidateRow.setBackgroundColor(colorStripBg);
+                divider.setBackgroundColor(colorDivider);
                 expandedGridScroll.setBackgroundColor(colorSurface);
                 for(TextView slot:slots){slot.setTextColor(colorTextPrimary);slot.setBackground(makeRoundedSelector(Color.TRANSPARENT,colorKeyPressed,dp(6)));}
                 if(emojiBody!=null){bodyHost.removeView(emojiBody);rootView.removeView(emojiBar);emojiBody=emojiBar=null;}
                 showSettings();
             });
-            int[] swatches={colorKeyBg,0xff343657,0xfffff9fc,0xff24463c,0xffffffff,0xff555558};
-            int[] ink={colorTextPrimary,0xfff4f3ff,0xff492037,0xfff3fff6,0xff111113,0xffffffff};
+            int[] swatches={colorKeyBg,0xff343657,0xfffff9fc,0xff24463c,0xffffffff,0xff555558,0xff18231f,0xff36435b,0xfffff9e7};
+            int[] ink={colorTextPrimary,0xfff4f3ff,0xff492037,0xfff3fff6,0xff111113,0xffffffff,0xffe2ffed,0xfff1f5ff,0xff243d43};
             tile.setTextColor(ink[t]);tile.setTextSize(TypedValue.COMPLEX_UNIT_DIP,14);
             tile.setSingleLine();tile.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,TypedValue.COMPLEX_UNIT_DIP);
             tile.setPadding(dp(7),0,dp(7),0);tile.setSelected(selected);
@@ -541,11 +585,21 @@ public final class QuickService extends InputMethodService {
             int control=KeyboardLayout.control(engine.idle(),engine.isPasswordMode(),i);
             if(control==1)value="⚙";
             if(control==2)value="⌄";
+            boolean highlight = i == 0 && !list.isEmpty();
+            if (slots[i].isSelected() != highlight) {
+                slots[i].setSelected(highlight);
+                slots[i].setBackground(makeRoundedSelector(highlight ? colorAccentSoft
+                        : Color.TRANSPARENT, colorKeyPressed, dp(8)));
+            }
             slots[i].setContentDescription(value.equals("⚙") ? "鍵盤設定" : value.equals("⌄") ? "收起鍵盤" : null);
             if (!value.contentEquals(slots[i].getText())) slots[i].setText(value);
         }
+        if (enterKey != null) {
+            String raw = engine.getRawComposing();
+            enterKey.setText(raw.isEmpty() ? enterCaption : raw.length() > 4 ? "abc" : raw);
+        }
         if (spaceKey != null && (activeHold == null || !activeHold.held)) {
-            String caption = list.isEmpty() ? spaceCaption : "速成  "
+            String caption = list.isEmpty() ? spaceCaption : (engine.suggesting() ? "關聯 · " : "換頁 · ")
                     + (1 + start / slots.length) + "/" + engine.pageCount();
             if (!caption.contentEquals(spaceKey.getText())) spaceKey.setText(caption);
         }
@@ -580,7 +634,7 @@ public final class QuickService extends InputMethodService {
             } else if (stripTouch == this) {
                 dx = event.getRawX() - x;
                 dy = event.getRawY() - y;
-                dragged=!KeyboardLayout.tap(dragged,dx,dy,dp(9));
+                dragged=!KeyboardLayout.tap(dragged,dx,dy,dp(30));
                 if (action == MotionEvent.ACTION_CANCEL) cancel();
                 if (action == MotionEvent.ACTION_UP) finish();
             }
@@ -592,9 +646,9 @@ public final class QuickService extends InputMethodService {
         }
         void finish() {
             cancel();
-            if (Math.abs(dy) >= dp(20) && Math.abs(dy) > Math.abs(dx)) {
+            if (Math.abs(dy) >= dp(30) && Math.abs(dy) > Math.abs(dx)) {
                 if ((dy < 0) != engine.isCandidateGridExpanded()) engine.onToggleExpandGrid();
-            } else if (Math.abs(dx) >= dp(22)) {
+            } else if (Math.abs(dx) >= dp(30)) {
                 engine.turnPage(dx < 0 ? 1 : -1);
             } else {
                 if(!dragged) key.performClick();
@@ -710,7 +764,7 @@ public final class QuickService extends InputMethodService {
             boolean passwordMode,
             int imeAction) {
         cancelBackspaceRepeat();
-        spaceKey = null;
+        spaceKey = enterKey = null;
         keyboardBody.removeAllViews();
 
         optionsOpen = false;
@@ -984,7 +1038,7 @@ public final class QuickService extends InputMethodService {
                             Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             hintLp.topMargin = dp(2);
             hint.setGravity(Gravity.CENTER);
-            cell.addView(hint, hintLp);
+            if (hints) cell.addView(hint, hintLp);
 
             TextView radical = new TextView(this);
             radical.setText(QuickRadicals.radicalFor(lowerLetter));
@@ -996,7 +1050,7 @@ public final class QuickService extends InputMethodService {
                     new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT);
-            radLp.topMargin = dp(landscape ? 8 : 10);
+            if (hints) radLp.topMargin = dp(landscape ? 8 : 10);
             cell.addView(radical, radLp);
             keyView = cell;
         } else {
@@ -1175,8 +1229,8 @@ public final class QuickService extends InputMethodService {
     }
 
     private View makeEnterKey(int imeAction, float weight, boolean addLeftMargin) {
-        String label = enterLabelFor(imeAction);
-        return makeActionKey(
+        String label = enterCaption = enterLabelFor(imeAction);
+        return enterKey = (TextView) makeActionKey(
                 label,
                 weight,
                 addLeftMargin,
@@ -1371,7 +1425,12 @@ public final class QuickService extends InputMethodService {
             bodyHost.getLocationOnScreen(host);
             cell = Math.min(dp(46), bodyHost.getWidth() / 3);
             menu = new LinearLayout(QuickService.this);
-            menu.setBackgroundColor(colorSurface);
+            GradientDrawable bubble = new GradientDrawable();
+            bubble.setColor(colorKeyBg);
+            bubble.setCornerRadius(dp(16));
+            bubble.setStroke(1,colorDivider);
+            menu.setBackground(bubble);
+            menu.setElevation(dp(7));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(3 * cell, keyRowHeightPx);
             int center = pos[0] - host[0] + key.getWidth() / 2;
             lp.leftMargin = Math.max(0, Math.min(center - 3 * cell / 2, bodyHost.getWidth() - 3 * cell));
@@ -1391,7 +1450,10 @@ public final class QuickService extends InputMethodService {
             for (int i = 0; i < choices.length; i++) {
                 TextView item = (TextView) menu.getChildAt(i);
                 item.setTextColor(i == selected ? colorTextOnAccent : colorTextPrimary);
-                item.setBackgroundColor(i == selected ? colorAccent : colorFuncKeyBg);
+                GradientDrawable choice = new GradientDrawable();
+                choice.setCornerRadius(dp(13));
+                choice.setColor(i == selected ? colorAccent : Color.TRANSPARENT);
+                item.setBackground(new android.graphics.drawable.InsetDrawable(choice,dp(3)));
             }
         }
 

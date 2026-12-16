@@ -23,8 +23,7 @@ final class Cap: UIButton {
         return
       }
       if isHighlighted {
-        transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        alpha = 0.72
+        alpha = 0.52
       } else {
         UIView.animate(
           withDuration: 0.085, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]

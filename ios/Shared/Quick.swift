@@ -51,7 +51,14 @@ final class Quick {
   private(set) var table = [String: [String]]()
   private(set) var raw = ""
   private(set) var page = 0
-  var all: [String] { suggesting ? suffixes : table[raw] ?? [] }
+  var all: [String] {
+    if suggesting { return suffixes }
+    let roots = table[raw] ?? []
+    guard raw.utf8.count == 1, let byte = raw.utf8.first, (97...122).contains(byte) else {
+      return roots
+    }
+    return roots + [raw, raw.uppercased()]
+  }
   var pages: Int { (all.count + 8) / 9 }
   var visible: [String] { Array(all.dropFirst(page * 9).prefix(9)) }
   init(_ text: String) {

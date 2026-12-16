@@ -8,3 +8,5 @@
 - 輕觸地球笑臉切換中英，長按開 Emoji。長按逗號或句號滑選符號，按住 ?123 滑選一次。雙擊 Shift 鎖定大寫。
 
 在 ios/ 以 `xcodegen generate` 產生 Xcode 專案，選 KinQuick scheme 及本機開發團隊。引擎測試：`swiftc Shared/Quick.swift Shared/Emoji.swift Tests/main.swift -o build/check && build/check`（先建立 build 目錄）。Typing UI 測試以數字列關閉開始。SystemCheck 需在模擬器先啟用鍵盤。
+
+單碼候選尾可揀小寫或大寫英文；輸入 `vd` 後，右下鍵顯示原碼並可直接輸出，空格仍然翻頁。長按逗號／句號滑選標點。鍵盤設定提供英文提示、數字列及九款主題（包括 Terminal、Nord、Solar）。

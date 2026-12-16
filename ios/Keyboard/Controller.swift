@@ -4,6 +4,8 @@ final class Controller: UIInputViewController {
   private let board = Board(frame: .zero)
   override func viewDidLoad() {
     super.viewDidLoad()
+    view.backgroundColor = .clear
+    view.isOpaque = false
     board.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(board)
     let h = view.heightAnchor.constraint(equalToConstant: 268)

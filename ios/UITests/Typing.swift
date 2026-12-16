@@ -1,6 +1,102 @@
 import XCTest
 
 final class Typing: XCTestCase {
+  func testCandidateDrift() {
+    let app = XCUIApplication()
+    app.launch()
+    func key(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+    for dx in [12, 18] {
+      key("v").tap()
+      key("d").tap()
+      let start = key("slot0").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      start.press(forDuration: 0.38, thenDragTo: start.withOffset(CGVector(dx: CGFloat(dx), dy: 2)))
+      XCTAssertEqual(key("slot0").label, "似")
+    }
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "好好")
+  }
+  func testCandidateLowerEdge() {
+    let app = XCUIApplication()
+    app.launch()
+    func k(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+    k("v").tap()
+    k("d").tap()
+    k("slot0").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1)).withOffset(
+      CGVector(dx: 0, dy: 2)
+    ).tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "好")
+    k("v").tap()
+    k("slot6").tap()
+    XCTAssertEqual(k("slot0").label, "女")
+  }
+  func testSingleLetter() {
+    let app = XCUIApplication()
+    app.launch()
+    func k(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+    k("v").tap()
+    XCTAssertEqual(k("slot0").label, "女")
+    XCTAssertEqual(k("slot1").label, "v")
+    XCTAssertEqual(k("slot2").label, "V")
+    let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    a.name = "Letters"
+    a.lifetime = .keepAlways
+    add(a)
+    k("slot1").tap()
+    k("v").tap()
+    k("slot2").tap()
+    k("v").tap()
+    k("d").tap()
+    k("slot0").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "vV好")
+  }
+  func testPeriodSlide() {
+    let app = XCUIApplication()
+    app.launch()
+    let dot = app.buttons.matching(identifier: ".").firstMatch.coordinate(
+      withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    dot.press(forDuration: 0.6, thenDragTo: dot.withOffset(CGVector(dx: -48, dy: -48)))
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "…")
+    dot.press(forDuration: 0.6, thenDragTo: dot.withOffset(CGVector(dx: 10, dy: 0)))
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "…。")
+  }
+  func testRawReturn() {
+    let app = XCUIApplication()
+    app.launch()
+    func key(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+    let normal = key("enter").label
+    key("v").tap()
+    key("d").tap()
+    XCTAssertEqual(key("enter").label, "輸入 vd")
+    key("space").tap()
+    XCTAssertTrue(key("space").label.contains("2/"))
+    key("enter").tap()
+    XCTAssertEqual(app.textViews.firstMatch.value as? String, "vd")
+    XCTAssertEqual(key("enter").label, normal)
+  }
+  func testNativeLayout() {
+    let app = XCUIApplication()
+    app.launch()
+    func k(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+    XCTAssertTrue(k("q").waitForExistence(timeout: 4))
+    XCTAssertTrue(k("q").label.contains("手") && k("q").label.contains("Q"))
+    XCTAssertFalse(k("shift").exists)
+    XCTAssertGreaterThan(k("w").frame.minX - k("q").frame.maxX, 5)
+    XCTAssertGreaterThan(k("space").frame.width, app.frame.width * 0.45)
+    let image = XCTAttachment(screenshot: app.screenshot())
+    image.name = "Native"
+    image.lifetime = .keepAlways
+    add(image)
+    k("settings").tap()
+    let hints = app.switches["hints"].firstMatch
+    guard hints.exists else { return XCTFail("Missing hints option") }
+    hints.tap()
+    k("done").tap()
+    XCTAssertEqual(k("q").label, "手")
+    k("settings").tap()
+    hints.tap()
+    k("done").tap()
+    k("lang").tap()
+    XCTAssertTrue(k("shift").exists)
+  }
   func testOptions() {
     let app = XCUIApplication()
     app.launch()
@@ -78,18 +174,18 @@ final class Typing: XCTestCase {
       add(a)
     }
     key("settings").tap()
-    guard key("theme5").exists else {
-      XCTFail("Missing dark preset")
+    guard key("theme8").exists else {
+      XCTFail("Missing developer presets")
       return
     }
-    let ids = [0, 4, 5, 1, 2, 3]
+    let ids = [0, 4, 5, 1, 2, 3, 6, 7, 8]
     let frames = ids.map { key("theme\($0)").frame }
-    for i in 0..<6 {
+    for i in ids.indices {
       XCTAssertEqual(frames[i].width, frames[0].width, accuracy: 1)
       XCTAssertEqual(frames[i].minX, frames[i % 3].minX, accuracy: 1)
       XCTAssertEqual(frames[i].minY, frames[(i / 3) * 3].minY, accuracy: 1)
     }
-    for i in [4, 5, 0] {
+    for i in [4, 5, 6, 7, 8, 0] {
       key("theme\(i)").tap()
       XCTAssertTrue(key("theme\(i)").isSelected)
       if i == 4 { save("AlignedSettings") }

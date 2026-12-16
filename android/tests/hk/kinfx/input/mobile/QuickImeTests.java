@@ -160,6 +160,10 @@ public final class QuickImeTests {
         QuickImeEngine engine = new QuickImeEngine(sampleDict());
         engine.onStartInput(InputMode.TYPE_CLASS_TEXT);
 
+        engine.onLetterKey('a');
+        assertEquals(Arrays.asList("日", "a", "A"), engine.getCandidates(), "append letters");
+        assertEquals("A", engine.pickSlot(2).commitText, "direct uppercase");
+        assertTrue(engine.idle(), "no association after letter");
         QuickImeEngine.ActionResult r1 = engine.onLetterKey('v');
         assertTrue(r1.updateComposing, "v updates composing");
         assertEquals("v", engine.getRawComposing(), "raw v");

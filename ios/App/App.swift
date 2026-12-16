@@ -25,7 +25,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 
 private final class BoardInputHostView: UIInputView {
   init(board: Board, height: CGFloat) {
-    super.init(frame: CGRect(x: 0, y: 0, width: 390, height: height), inputViewStyle: .keyboard)
+    super.init(frame: CGRect(x: 0, y: 0, width: 390, height: height), inputViewStyle: .default)
+    backgroundColor = .clear
+    isOpaque = false
     allowsSelfSizing = true
     board.translatesAutoresizingMaskIntoConstraints = false
     addSubview(board)

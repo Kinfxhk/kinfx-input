@@ -17,6 +17,9 @@ final class Board: UIView {
   private var firstLetter: Int { rows.count == 6 ? 2 : 1 }
   var dismiss: () -> Void = {}
   var resize: (CGFloat) -> Void = { _ in } { didSet { resize(rows.count == 6 ? 322 : 268) } }
+  // Fade the deck only. Keycaps and touch targets stay fully opaque.
+  private let deck = UIView()
+  private let fade = CAGradientLayer()
   private var panel: Preferences?
   private var palette = Palette.presets[Palette.index]
   private var dragged = false
@@ -28,13 +31,17 @@ final class Board: UIView {
         self?.build()
         self?.showOptions()
       })
+    keys.forEach { $0.isHidden = true }
+    grid?.isHidden = true
     panel = pane
     addSubview(pane)
     setNeedsLayout()
   }
   private var lastShift = 0.0
   private var keys = [UIButton](), slots = [UIButton](), space: UIButton?
-  private var popup = UILabel(), timer: Timer?, held = false, origin = CGPoint.zero,
+  private let popup = UIView()
+  private let options = (0..<3).map { _ in UILabel() }
+  private var timer: Timer?, held = false, origin = CGPoint.zero,
     current = CGPoint.zero, pending = "", choice = 1
   private var grid: UIScrollView?
   private let abc = "abcdefghijklmnopqrstuvwxyz",
@@ -47,7 +54,17 @@ final class Board: UIView {
     {
       q.loadAssociations(data)
     }
-    backgroundColor = palette.deck
+    isOpaque = false
+    backgroundColor = .clear
+    deck.isUserInteractionEnabled = false
+    deck.layer.mask = fade
+    addSubview(deck)
+    layer.cornerCurve = .continuous
+    // Some hosts place our first row flush with the system arc, others inset it.
+    // Clip the entire composition, including the first candidate highlight.
+    layer.cornerRadius = 26
+    layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+    clipsToBounds = true
     isMultipleTouchEnabled = true
     reset()
   }
@@ -80,7 +97,7 @@ final class Board: UIView {
       b.titleLabel?.textAlignment = .center
       b.titleLabel?.adjustsFontSizeToFitWidth = true
       b.titleLabel?.minimumScaleFactor = 0.55
-      b.layer.cornerRadius = 8
+      b.layer.cornerRadius = 11
       b.layer.cornerCurve = .continuous
       b.backgroundColor = palette.key
       var title = id
@@ -96,8 +113,12 @@ final class Board: UIView {
         b.backgroundColor = n == group ? palette.selected : .clear
       } else if id.count == 1 && abc.contains(id) && !emoji {
         let i = Int(id.utf8.first!) - 97
-        title = english ? (shift > 0 ? id.uppercased() : id) : "\(roots[i])\n\(id.uppercased())"
-        size = english ? 21 : 16
+        let hints = Palette.showHints
+        title =
+          english
+          ? (shift > 0 ? id.uppercased() : id)
+          : String(roots[i]) + (hints ? "\n" + id.uppercased() : "")
+        size = english ? 23 : (hints ? 16 : 21)
       } else {
         switch id {
         case "next":
@@ -106,18 +127,8 @@ final class Board: UIView {
           title = ""
         case "lang":
           title = ""
-          b.setImage(UIImage(systemName: "globe.asia.australia.fill"), for: .normal)
+          b.setImage(UIImage(systemName: "character.bubble"), for: .normal)
           b.accessibilityLabel = "中英切換，長按表情符號"
-          let face = UIImageView(image: UIImage(systemName: "face.smiling.fill"))
-          face.translatesAutoresizingMaskIntoConstraints = false
-          face.tintColor = palette.text
-          b.addSubview(face)
-          NSLayoutConstraint.activate([
-            face.widthAnchor.constraint(equalToConstant: 12),
-            face.heightAnchor.constraint(equalToConstant: 12),
-            face.topAnchor.constraint(equalTo: b.topAnchor, constant: 2),
-            face.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -2),
-          ])
         case "back": title = "↩"
         case "space":
           space = b
@@ -128,8 +139,7 @@ final class Board: UIView {
         case "del": title = "⌫"
         case "enter":
           title = "↵"
-          b.backgroundColor = palette.strong
-          b.setTitleColor(.white, for: .normal)
+          b.backgroundColor = palette.control
         case "?123", "ABC", "#+=", "123":
           size = 14
           b.backgroundColor = palette.control
@@ -142,20 +152,20 @@ final class Board: UIView {
       }
       if id.hasPrefix("cat") { b.accessibilityLabel = "表情分類" + String(id.dropFirst(3)) }
       b.setTitle(title, for: .normal)
-      b.titleLabel?.font = .systemFont(ofSize: size, weight: .medium)
+      b.titleLabel?.font = .systemFont(ofSize: size, weight: .regular)
       b.tintColor = palette.text
       if title.contains("\n") {
         let parts = title.split(separator: "\n")
         let styled = NSMutableAttributedString(
           string: String(parts[0]),
           attributes: [
-            .font: UIFont.systemFont(ofSize: 18, weight: .medium), .foregroundColor: palette.text,
+            .font: UIFont.systemFont(ofSize: 19, weight: .regular), .foregroundColor: palette.text,
           ])
         styled.append(
           NSAttributedString(
             string: "\n" + String(parts[1]),
             attributes: [
-              .font: UIFont.systemFont(ofSize: 10, weight: .semibold),
+              .font: UIFont.monospacedSystemFont(ofSize: 11, weight: .medium),
               .foregroundColor: palette.subtle,
             ]))
         b.setAttributedTitle(styled, for: .normal)
@@ -170,9 +180,9 @@ final class Board: UIView {
         b.setImage(UIImage(systemName: glyph), for: .normal)
         b.accessibilityLabel = title
         if id == "del" { b.backgroundColor = palette.control }
-        if id == "enter" { b.tintColor = .white }
+
       }
-      if id == "space" { b.setTitleColor(palette.sea, for: .normal) }
+      if id == "space" { b.setTitleColor(palette.subtle, for: .normal) }
       b.addTarget(self, action: #selector(down(_:event:)), for: .touchDown)
       b.addTarget(
         self, action: #selector(drag(_:event:)), for: [.touchDragInside, .touchDragOutside])
@@ -192,7 +202,7 @@ final class Board: UIView {
     panel?.removeFromSuperview()
     panel = nil
     palette = Palette.presets[Palette.index]
-    backgroundColor = palette.deck
+    deck.backgroundColor = palette.deck
     keys.forEach { $0.removeFromSuperview() }
     keys = []
     rows = []
@@ -230,7 +240,7 @@ final class Board: UIView {
         if digits { row("1234567890".map(String.init)) }
         row("qwertyuiop".map(String.init))
         row("asdfghjkl".map(String.init))
-        row(["shift"] + "zxcvbnm".map(String.init) + ["del"])
+        row((english ? ["shift"] : []) + "zxcvbnm".map(String.init) + ["del"])
       }
       if !expanded {
         row(
@@ -249,12 +259,17 @@ final class Board: UIView {
     let direct = super.hitTest(point, with: event)
     if panel == nil, direct != nil, !slots.isEmpty, !q.visible.isEmpty,
       bounds.inset(by: safeAreaInsets).contains(point),
-      point.y >= slots[0].frame.minY, point.y < slots[0].frame.maxY
+      point.y >= slots[0].frame.minY,
+      point.y < slots[0].frame.maxY + (direct === self && !expanded ? 3 : 0)
     {
       if let hit = direct as? UIButton, slots.prefix(q.visible.count).contains(hit) { return hit }
-      return slots.prefix(q.visible.count).min {
+      // Do not turn a distant empty slot into an accidental selection.
+      if let nearest = slots.prefix(q.visible.count).min(by: {
         abs($0.frame.midX - point.x) < abs($1.frame.midX - point.x)
+      }), nearest.frame.insetBy(dx: -6, dy: -4).contains(point) {
+        return nearest
       }
+      return direct
     }
     guard panel == nil, direct === self, !emoji, !numeric, !expanded, symbols == 0, rows.count >= 5,
       let top = rows[firstLetter].first, let bottom = rows[firstLetter + 2].first,
@@ -279,31 +294,70 @@ final class Board: UIView {
     else { return direct }
     return key
   }
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+      setNeedsLayout()
+    }
+  }
   override func layoutSubviews() {
     super.layoutSubviews()
     let r = bounds.inset(by: safeAreaInsets)
     let extra: CGFloat = rows.count == 6 ? 54 : 0
     let h = (r.height - extra) / (numeric ? 4 : 5)
     panel?.frame = r
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    deck.frame = bounds
+    fade.frame = deck.bounds
+    // Reveal the actual iOS material instead of guessing its final RGB.
+    let dark = traitCollection.userInterfaceStyle == .dark
+    var brightness: CGFloat = 0
+    palette.deck.resolvedColor(with: traitCollection).getHue(
+      nil, saturation: nil, brightness: &brightness, alpha: nil)
+    let mismatch = dark != (brightness < 0.5)
+    let shortFade = expanded || emoji
+    let depth: CGFloat = shortFade ? 12 : min(r.height * 0.55, mismatch ? 144 : 98)
+    let height = max(1, bounds.height)
+    // Let the system draw the arc. Delay the deck tint, not the keys or hit regions.
+    let systemMaterial = Bundle.main.bundleURL.pathExtension == "appex" && Palette.index == 0
+    let clearTop = min(layer.cornerRadius, h * 0.5) / height
+    let top = min(h * 0.92, systemMaterial ? 48 : 30) / height
+    let start = systemMaterial ? clearTop : min(top * 0.2, clearTop)
+    let bottom = max(top, (r.height - depth) / height)
+    let end = max(bottom, (r.height - 2) / height)
+    let stops: [CGFloat] = [0, 0.25, 0.5, 0.75, 1]
+    let ramp: [CGFloat] = [0, 0.14, 0.5, 0.86, 1]
+    let locations =
+      stops.map { start + $0 * (top - start) } + stops.map { bottom + $0 * (end - bottom) }
+    fade.locations = locations.map { NSNumber(value: Double($0)) }
+    fade.colors = (ramp + ramp.reversed()).map { UIColor.black.withAlphaComponent($0).cgColor }
+    CATransaction.commit()
     for (i, line) in rows.enumerated() {
-      let inset: CGFloat =
-        i == firstLetter + 1 && !emoji && symbols == 0 && !numeric ? r.width / 20 : 0
+      let letters =
+        !emoji && symbols == 0 && !numeric && !expanded && i >= firstLetter && i <= firstLetter + 2
+      let third = letters && !english && i == firstLetter + 2
+      let margin: CGFloat = i == 0 ? 0 : 3.5
+      let pitch = (r.width - 2 * margin) / 10
+      let inset = margin + (letters && i == firstLetter + 1 ? pitch / 2 : 0)
+      let leading: CGFloat = third ? pitch * 0.85 : 0
       let weights: [CGFloat] = line.map { b in
         switch b.accessibilityIdentifier {
-        case "space": return 3.6
+        case "space": return needsSwitch ? 4.9 : 5.4
+        case "del" where third: return 1.3
         case "?123", "ABC", "enter", "shift", "del": return 1.32
         default: return 1
         }
       }
-      var x = r.minX + inset
-      let scale = (r.width - 2 * inset) / weights.reduce(0, +)
+      var x = r.minX + inset + leading
+      let scale = (r.width - 2 * inset - leading) / weights.reduce(0, +)
       for (j, b) in line.enumerated() {
         let w = weights[j] * scale
         b.frame =
           CGRect(
-            x: x + 2, y: r.minY + CGFloat(i) * h + 3 + (i > 1 && extra > 0 ? extra - h : 0),
-            width: w - 4, height: (extra > 0 && i == 1 ? extra : h) - 6
-          ).integral
+            x: x + 3, y: r.minY + CGFloat(i) * h + 4 + (i > 1 && extra > 0 ? extra - h : 0),
+            width: w - 6, height: (extra > 0 && i == 1 ? extra : h) - 8
+          )
         if i == 0 && !slots.isEmpty {
           let left = x.rounded()
           let right = (x + w).rounded()
@@ -331,16 +385,28 @@ final class Board: UIView {
       b.setImage(
         control ? UIImage(systemName: i == 7 ? "gearshape" : "keyboard.chevron.compact.down") : nil,
         for: .normal)
-      b.tintColor = palette.subtle
+      b.tintColor = palette.subtle.withAlphaComponent(0.76)
       b.accessibilityLabel = control ? (i == 7 ? "鍵盤設定" : "收起鍵盤") : nil
       b.setTitle(i < page.count ? page[i] : "", for: .normal)
+    }
+    if let enter = keys.first(where: { $0.accessibilityIdentifier == "enter" }) {
+      let raw = q.raw
+      enter.setImage(raw.isEmpty ? UIImage(systemName: "return") : nil, for: .normal)
+      enter.setTitle(raw.isEmpty ? nil : (raw.count > 4 ? "英文" : raw), for: .normal)
+      enter.titleLabel?.numberOfLines = 1
+      enter.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+      enter.backgroundColor = raw.isEmpty ? palette.control : palette.strong
+      enter.setTitleColor(.white, for: .normal)
+      enter.accessibilityLabel = raw.isEmpty ? "↵" : "輸入 \(raw)"
     }
     space?.setTitle(
       held && pending == "space"
         ? "←  ↑  ↓  →"
         : (q.pages > 0
-          ? "\(q.suggesting ? "關聯":q.raw) · \(q.page+1)/\(q.pages)"
-          : (!q.raw.isEmpty ? q.raw : (english ? "EN" : "速成"))), for: .normal)
+          ? (q.pages > 1
+            ? "\(q.suggesting ? "關聯" : "換頁") · \(q.page+1)/\(q.pages)"
+            : q.raw.isEmpty ? "關聯" : q.raw)
+          : (!q.raw.isEmpty ? q.raw : (english ? "EN" : "速"))), for: .normal)
   }
   private func commit(_ text: String) {
     q.flush()
@@ -375,7 +441,14 @@ final class Board: UIView {
   private func tap(_ id: String) {
     if id.hasPrefix("slot") {
       let i = Int(id.dropFirst(4))!
-      if q.visible.indices.contains(i) { selectCandidate(q.visible[i]) }
+      if q.visible.indices.contains(i) {
+        let value = q.visible[i]
+        if q.raw.count == 1 && (value == q.raw || value == q.raw.uppercased()) {
+          commit(value)
+        } else {
+          selectCandidate(value)
+        }
+      }
       return
     }
     if id.hasPrefix("cat") {
@@ -507,13 +580,32 @@ final class Board: UIView {
       if id == "," || id == "." {
         self.held = true
         let p = self.popup
-        p.textAlignment = .center
-        p.backgroundColor = .secondarySystemBackground
-        p.layer.cornerRadius = 10
-        p.clipsToBounds = true
+        p.isUserInteractionEnabled = false
+        p.backgroundColor = self.palette.key
+        p.layer.cornerRadius = 17
+        p.layer.cornerCurve = .continuous
+        p.layer.shadowColor = UIColor.black.cgColor
+        p.layer.shadowOpacity = 0.24
+        p.layer.shadowRadius = 8
+        p.layer.shadowOffset = CGSize(width: 0, height: 3)
+        p.layer.borderWidth = 1 / self.traitCollection.displayScale
+        p.layer.borderColor =
+          self.palette.text.withAlphaComponent(0.18).resolvedColor(with: self.traitCollection)
+          .cgColor
+        let width = min(
+          48, (self.bounds.width - 24) / 3, (self.bounds.width - b.center.x - 8) / 1.5)
+        let size = width * 3 + 8
         p.frame = CGRect(
-          x: min(max(0, b.center.x - 72), self.bounds.width - 144), y: b.frame.minY - 56,
-          width: 144, height: 52)
+          x: max(4, b.center.x - size / 2), y: b.frame.minY - 58, width: size, height: 52)
+        for (i, label) in self.options.enumerated() {
+          label.frame = CGRect(x: 5 + CGFloat(i) * width, y: 4, width: width - 2, height: 44)
+          label.textAlignment = .center
+          label.font = .systemFont(ofSize: 24, weight: .medium)
+          label.layer.cornerRadius = 13
+          label.layer.cornerCurve = .continuous
+          label.clipsToBounds = true
+          p.addSubview(label)
+        }
         self.addSubview(p)
         self.showChoices()
       }
@@ -522,15 +614,22 @@ final class Board: UIView {
   }
   private var choices: [String] { pending == "," ? ["、", "，", ","] : ["…", "。", "．"] }
   private func showChoices() {
-    popup.text = choices.enumerated().map { $0.offset == choice ? "【\($0.element)】" : $0.element }
-      .joined(separator: "  ")
+    for (i, label) in options.enumerated() {
+      label.text = choices[i]
+      label.backgroundColor = i == choice ? palette.strong : .clear
+      label.textColor = i == choice ? .white : palette.text
+    }
   }
   @objc private func drag(_ b: UIButton, event: UIEvent) {
     guard pending == b.accessibilityIdentifier else { return }
     current = point(b, event)
     let dx = current.x - origin.x
     let dy = current.y - origin.y
-    if abs(dx) > 10 || abs(dy) > 10 { dragged = true }
+    if pending.hasPrefix("slot") {
+      if max(abs(dx), abs(dy)) >= 30 { dragged = true }
+    } else if abs(dx) > 10 || abs(dy) > 10 {
+      dragged = true
+    }
     if held && pending == "space" {
       let x = Int(dx / 11)
       let y = Int(dy / 19)
@@ -542,7 +641,9 @@ final class Board: UIView {
         origin = current
       }
     } else if held && pending != "?123" {
-      choice = dy > 38 || dy < -94 ? -1 : 1 + Int((dx / 48).rounded())
+      let step = max(1, (popup.bounds.width - 8) / 3)
+      let offset = dy < -24 ? current.x - popup.center.x : dx
+      choice = dy > 38 || dy < -94 ? -1 : 1 + Int((offset / step).rounded())
       showChoices()
     } else if pending == "?123" && dy < -22 && !held {
       held = true
@@ -582,19 +683,25 @@ final class Board: UIView {
     stop()
     if id == "del" { return }
     if id.hasPrefix("slot") {
-      if abs(dy) > 13 && abs(dy) > abs(dx) {
+      // Prefer the original touch-down target until a directional swipe is clear.
+      if !dragged && max(abs(dx), abs(dy)) < 30 {
+        tap(id)
+        return
+      }
+      if abs(dy) >= 30 && abs(dy) > abs(dx) * 1.2 {
         expanded = dy < 0 && q.pages > 0
         build()
         grid?.contentOffset.y = CGFloat(q.page) * bounds.height / 5
         return
       }
-      if abs(dx) > 13 {
+      if abs(dx) >= 30 && abs(dx) > abs(dy) * 1.2 {
         q.turn(dx < 0 ? 1 : -1)
         refresh()
         return
       }
+      return
     }
-    if (id.hasPrefix("slot") || id == "settings" || id == "dismiss") && dragged { return }
+    if (id == "settings" || id == "dismiss") && dragged { return }
     if abs(dx) < 26 && abs(dy) < 28 { tap(id) }
   }
   @objc private func cancel(_ b: UIButton) {
