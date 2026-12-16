@@ -1,0 +1,25 @@
+name: Publish mobile preview 12
+on:
+  push:
+    branches: [mobile-release-12]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Kinfxhk/kinfx-input'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify assets and publish mobile preview
+        working-directory: mobile-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Kinfxhk/kinfx-input
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          test "$(gh api repos/Kinfxhk/kinfx-input/git/ref/tags/mobile-v0.1.12 --jq .object.sha)" = dbf7660cbc6ee64cec089736d02bdc9e487b4d28
+          gh release create mobile-v0.1.12 --verify-tag --prerelease --latest=false --title 'KINFX 速成 · iOS & Android · Build 12' --notes-file NOTES.md *.apk *.zip SHA256SUMS
