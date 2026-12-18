@@ -44,6 +44,14 @@ class CandStabilitySourceTests(unittest.TestCase):
         self.assertIn("noUpdate_ = true;", process)
         self.assertIn("if (!skipUpdate) Update(c);", handle)
 
+    def test_layout_change_ignores_small_same_line_micro_shift(self):
+        layout = SRC.split("  STDMETHODIMP OnLayoutChange(", 1)[1].split("  STDMETHODIMP OnEndEdit(", 1)[0]
+        self.assertIn("tsfAnchored_", layout)
+        self.assertIn("anchoredAt_", layout)
+        self.assertIn("tolY", layout)
+        self.assertIn("tolX", layout)
+        self.assertIn("if (!tsfAnchored_ || dy > tolY || dx > tolX)", layout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

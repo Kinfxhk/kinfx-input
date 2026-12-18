@@ -351,6 +351,7 @@ class CandWin {
     auto page = page_;
     Show(items, at, lineAbove, origVertical_, pageSize_, std::move(pick), pageNo_, isLast_, highlighted_, std::move(page));
   }
+  int Dpi() const { return dpi_ ? dpi_ : 96; }
   void Hide(bool force = false) {
     if (!hwnd_ || (hintOn_ && !force)) return;  // focus loss also cancels a mode hint
     pick_ = {}; page_ = {}; pressed_ = -1; hovered_ = -1; trackingLeave_ = false;
@@ -979,8 +980,17 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
           sel.range->Release();
         }
       }
-      if (gotAt_ && generation == generation_ && Same(ctxRef.get(), focus_) && cands_)
-        cand_.Reposition(p, lh);
+      if (gotAt_ && generation == generation_ && Same(ctxRef.get(), focus_) && cands_) {
+        const int dx = abs(p.x - anchoredAt_.x);
+        const int dy = abs(p.y - anchoredAt_.y);
+        const int tolY = MulDiv(8, cand_.Dpi(), 96);
+        const int tolX = MulDiv(64, cand_.Dpi(), 96);
+        if (!tsfAnchored_ || dy > tolY || dx > tolX) {
+          tsfAnchored_ = true;
+          anchoredAt_ = p;
+          cand_.Reposition(p, lh);
+        }
+      }
     });
     HRESULT hr = E_FAIL;
     ctxRef->RequestEditSession(id_, es, TF_ES_ASYNC | TF_ES_READ, &hr);
@@ -1038,13 +1048,14 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
 
   void ResetInput() {
     ++generation_;
-    pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = noUpdate_ = ignoreOwnEndEdit_ = hasLast_ = gotAt_ = false;
+    pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = noUpdate_ = ignoreOwnEndEdit_ = hasLast_ = gotAt_ = tsfAnchored_ = false;
     pendW_ = 0;
     shownPre_.clear();
     shownPreCaret_ = -1;
     chord_ = KxChord();
     leftShift_.reset();
     last_ = POINT{-1, -1}; lastH_ = 0;
+    anchoredAt_.x = anchoredAt_.y = 0;
     cand_.Hide(true);
   }
 
@@ -1186,6 +1197,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       for (char ch : ctx) if (ch == '\x1f') ++sep;
       if (sep < 6) {
         cands_ = false;
+        tsfAnchored_ = false;
         cand_.Hide();
       }
     }
@@ -1542,8 +1554,17 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
             Write(ec, ctxRef.get(), commit, pre, preCaret, &p, &lh, generation);
             --writing_;
             if (commitWritten_ || comp_) ignoreOwnEndEdit_ = true;
-            if (gotAt_ && generation == generation_ && Same(ctxRef.get(), focus_) && cands_)
-              cand_.Reposition(p, lh);
+            if (gotAt_ && generation == generation_ && Same(ctxRef.get(), focus_) && cands_) {
+              const int dx = abs(p.x - anchoredAt_.x);
+              const int dy = abs(p.y - anchoredAt_.y);
+              const int tolY = MulDiv(8, cand_.Dpi(), 96);
+              const int tolX = MulDiv(64, cand_.Dpi(), 96);
+              if (!tsfAnchored_ || dy > tolY || dx > tolX) {
+                tsfAnchored_ = true;
+                anchoredAt_ = p;
+                cand_.Reposition(p, lh);
+              }
+            }
           });
           HRESULT hr2 = E_FAIL;
           HRESULT r2 = c->RequestEditSession(id_, later, TF_ES_ASYNC | TF_ES_READWRITE, &hr2);
@@ -1552,15 +1573,19 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
                 " async=" + std::to_string((long)r2));
         }
         if (cands.empty() || !hasLast_) {
+          tsfAnchored_ = false;
           cand_.Hide(true);
           return;
         }
       }
     }
-    if (cands.empty()) { cand_.Hide(); return; }
+    if (cands.empty()) { tsfAnchored_ = false; cand_.Hide(); return; }
+    const bool fromTsf = gotAt_ || hasLast_;
     if (!gotAt_ && hasLast_) { at = last_; lineH = lastH_; gotAt_ = true; }  // TSF gave no extent: stay where the preedit was
     if (!gotAt_) gotAt_ = CaretAt(&at, &lineH);
     if (!gotAt_) { GetCursorPos(&at); at.y += 24; lineH = 24; }
+    tsfAnchored_ = fromTsf;
+    anchoredAt_ = at;
     auto it = kx::Current().find("candidate_layout");
     c->AddRef(); auto context = Adopt(c);
     HWND hwnd = GetFocus();
@@ -1790,6 +1815,8 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   POINT last_ = {-1, -1};
   int lastH_ = 0;
   bool hasLast_ = false, gotAt_ = false;
+  bool tsfAnchored_ = false;
+  POINT anchoredAt_ = {0, 0};
   CandWin cand_;
   LangBar *lb_ = nullptr;
   bool lbAscii_ = false;  // mode the language bar is showing
