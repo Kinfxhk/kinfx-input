@@ -160,53 +160,105 @@ struct LeftShiftTracker {
 };
 
 // ---------- candidate window ----------
+struct CandItem {
+  std::wstring index;
+  std::wstring text;
+  std::wstring comment;
+  CandItem() = default;
+  CandItem(std::wstring t) : text(std::move(t)) {}
+  CandItem(std::wstring idx, std::wstring t, std::wstring cm)
+      : index(std::move(idx)), text(std::move(t)), comment(std::move(cm)) {}
+  bool operator==(const CandItem &o) const {
+    return index == o.index && text == o.text && comment == o.comment;
+  }
+  bool operator!=(const CandItem &o) const { return !(*this == o); }
+};
+
 class CandWin {
  public:
-  void Show(const std::vector<std::wstring> &items, POINT at, int lineAbove, bool vertical, int pageSize,
+  void Show(const std::vector<CandItem> &items, POINT at, int lineAbove, bool vertical, int pageSize,
             std::function<void(int)> pick = {}, int pageNo = 0, bool isLast = true, int highlighted = -1,
             std::function<void(bool)> page = {}) {
-    pick_ = std::move(pick); page_ = std::move(page); pressed_ = -1;
-    pageNo_ = pageNo; isLast_ = isLast; highlighted_ = highlighted;
     if (!hwnd_) Create();
     hintOn_ = false;  // a real candidate list takes the window back from the mode hint
     KillTimer(hwnd_, 1);  // ... and the hint's 400 ms timer must not hide the list later
-    items_ = items;
-    vertical_ = vertical;
-    // The window lives in the host app's thread: GetDpiForWindow is 96 in DPI-unaware apps (Windows
-    // stretches the window itself), the system DPI in system-aware ones, the monitor's in per-monitor ones.
-    SetWindowPos(hwnd_, HWND_TOPMOST, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-    int dpi = (int)GetDpiForWindow(hwnd_);
+    origVertical_ = vertical;
+    pageSize_ = pageSize;
+    // Measure against the destination monitor's DPI without moving a visible window first.
+    const int dpi = DpiForPoint(at);
+    const int oldDpi = dpi_;
     if (dpi != dpi_ || !font_) {
       if (font_) DeleteObject(font_);
+      if (indexFont_) DeleteObject(indexFont_);
+      if (commentFont_) DeleteObject(commentFont_);
       dpi_ = dpi;
       font_ = CreateFontW(-S(kFontPx), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
+      indexFont_ = CreateFontW(-S(kIndexPx), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
+      commentFont_ = CreateFontW(-S(kCommentPx), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft JhengHei UI");
+      HDC dc = GetDC(hwnd_);
+      HGDIOBJ old = SelectObject(dc, font_);
+      SIZE sz = {};
+      GetTextExtentPoint32W(dc, L"中1", 2, &sz);
+      textH_ = sz.cy > 0 ? (int)sz.cy : S(kFontPx);
+      SelectObject(dc, indexFont_);
+      GetTextExtentPoint32W(dc, L"1.", 2, &sz);
+      indexH_ = sz.cy > 0 ? (int)sz.cy : S(kIndexPx);
+      SelectObject(dc, commentFont_);
+      GetTextExtentPoint32W(dc, L"第1頁", 3, &sz);
+      commentH_ = sz.cy > 0 ? (int)sz.cy : S(kCommentPx);
+      SelectObject(dc, old);
+      ReleaseDC(hwnd_, dc);
     }
+    lineH_ = textH_ + S(10);
     int ww = 0, wh = 0;
     std::vector<int> widths;
+    std::vector<ItemMetric> metrics;
+    metrics.reserve(items.size());
+    widths.reserve(items.size());
+    int nextColIndexW = 0;
+    const bool showPager = (pageNo > 0 || !isLast) && !items.empty();
+    const int nextFooterH = showPager ? commentH_ + S(14) : 0;
+    const int refFooterH = pageSize > 1 ? commentH_ + S(14) : 0;
+    int nextPagerMin = 0, nextLabelW = 0;
+    const int nextArrowW = showPager ? S(28) : 0;
+    std::wstring nextPageLabel;
     {
       HDC dc = GetDC(hwnd_);
       HGDIOBJ old = SelectObject(dc, font_);
-      for (auto &s : items_) {
-        SIZE sz;
-        GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &sz);
-        lineH_ = sz.cy + S(8);
-        widths.push_back((int)sz.cx);
+      for (const auto &s : items) {
+        ItemMetric m;
+        SIZE sz = {};
+        if (!s.index.empty()) {
+          SelectObject(dc, indexFont_);
+          GetTextExtentPoint32W(dc, s.index.c_str(), (int)s.index.size(), &sz);
+          m.indexW = (int)sz.cx;
+          if (m.indexW > nextColIndexW) nextColIndexW = m.indexW;
+        }
+        if (!s.text.empty()) {
+          SelectObject(dc, font_);
+          GetTextExtentPoint32W(dc, s.text.c_str(), (int)s.text.size(), &sz);
+          m.textW = (int)sz.cx;
+        }
+        if (!s.comment.empty()) {
+          SelectObject(dc, commentFont_);
+          GetTextExtentPoint32W(dc, s.comment.c_str(), (int)s.comment.size(), &sz);
+          m.commentW = (int)sz.cx;
+        }
+        metrics.push_back(m);
       }
-      // Pager: ◀  第 N 頁  ▶ under the cells whenever this is not the only page.
-      // Measured here so FitCandidates reserves the bar and a width that holds it.
-      const bool showPager = (pageNo_ > 0 || !isLast_) && !items_.empty();
-      footerH_ = showPager ? lineH_ + S(8) : 0;
-      pagerMin_ = 0;
-      labelW_ = 0;
-      arrowW_ = showPager ? S(28) : 0;
+      for (const auto &m : metrics) {
+        int w = 0;
+        if (vertical) w = (nextColIndexW > 0 ? nextColIndexW + S(6) : 0) + m.textW + (m.commentW > 0 ? S(8) + m.commentW : 0);
+        else w = (m.indexW > 0 ? m.indexW + S(4) : 0) + m.textW + (m.commentW > 0 ? S(6) + m.commentW : 0);
+        widths.push_back(w);
+      }
       if (showPager) {
-        pageLabel_ = L"第 " + std::to_wstring(pageNo_ < 0 ? 1 : pageNo_ + 1) + L" 頁";
+        SelectObject(dc, commentFont_);
+        nextPageLabel = L"第 " + std::to_wstring(pageNo < 0 ? 1 : pageNo + 1) + L" 頁";
         SIZE ls = {};
-        GetTextExtentPoint32W(dc, pageLabel_.c_str(), (int)pageLabel_.size(), &ls);
-        labelW_ = (int)ls.cx;
-        pagerMin_ = arrowW_ + S(8) + labelW_ + S(8) + arrowW_ + S(16);
-      } else {
-        pageLabel_.clear();
+        GetTextExtentPoint32W(dc, nextPageLabel.c_str(), (int)nextPageLabel.size(), &ls);
+        nextLabelW = (int)ls.cx;
+        nextPagerMin = nextArrowW + S(8) + nextLabelW + S(8) + nextArrowW + S(16);
       }
       SelectObject(dc, old);
       ReleaseDC(hwnd_, dc);
@@ -216,26 +268,22 @@ class CandWin {
     RECT wr0, cr0;
     GetWindowRect(hwnd_, &wr0); GetClientRect(hwnd_, &cr0);
     const int inset = max(0, (int)((wr0.right - wr0.left) - cr0.right) / 2);  // WS_BORDER per side
-    const kx::CandGeom geom{lineH_, S(14), S(6), S(20), 2, inset, footerH_, pagerMin_};
+    const kx::CandGeom geom{lineH_, S(14), S(6), S(20), 2, inset, nextFooterH, nextPagerMin, refFooterH};
+    const bool oldVert = vertical_;
+    const int oldFooterH = footerH_;
+    const std::vector<kx::Rect> oldCells = cells_;
+    vertical_ = vertical;
     cells_ = kx::LayoutCells(widths, lineH_, vertical_, 1 << 30, 1 << 30, geom.padX, geom.padY, geom.gapX, &ww, &wh);
-    ww += 2 * inset; wh += 2 * inset;
+    if (nextPagerMin > ww) ww = nextPagerMin;
+    ww += 2 * inset; wh += nextFooterH + 2 * inset;
     MONITORINFO mi = {sizeof mi};
     if (GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mi)) {
       RECT wa = mi.rcWork;
-      // A tall vertical list below the caret reaches the next input of Qt/Electron forms, whose
-      // fields are not separate windows: a click meant for that field picks a candidate instead
-      // (x46: "vd" + click lower field -> upper field "妹好", lower field never focused). Tall
-      // lists go above the text line when the configured page holds 5 or more (x46), not when the
-      // current page happens to; short pages stay below. A list that fits neither way becomes one
-      // row, and it never covers the line being typed. While the panel stays visible on the same
-      // caret line, the last side is kept if that side still fits (count changes must not flip it).
       const kx::Rect area{wa.left, wa.top, wa.right, wa.bottom};
       const kx::Rect caretLine{at.x, at.y - 2 - lineAbove, at.x + 8, at.y - 2};
       const bool sameLine = stickyHow_ == 0 || stickyHow_ == 1 || stickyHow_ == 2;
       const bool stick = hwnd_ && IsWindowVisible(hwnd_) && sameLine &&
-                         abs(caretLine.top - stickyTop_) <= 2 && abs(caretLine.bottom - stickyBottom_) <= 2;
-      // A list that fits neither above nor below is re-flowed (one row first, then wrapped rows or
-      // columns) inside the real room on one side of the caret; see kx::FitCandidates.
+                         abs(caretLine.top - stickyTop_) <= S(8) && abs(caretLine.bottom - stickyBottom_) <= S(8);
       POINT at2 = at;
       int how = -1, shown = 0;
       bool vert = vertical_;
@@ -243,15 +291,13 @@ class CandWin {
       kx::Rect placed = kx::FitCandidates(widths, vertical_, caretLine, area, geom, &cells_, &shown, &how, &vert,
                                          pageSize, stick ? stickyHow_ : -1);
       vertical_ = vert;
-      if (placed.Width() != natW || placed.Height() != natH || shown != (int)items_.size())
+      if (placed.Width() != natW || placed.Height() != natH || shown != (int)items.size())
         Trace("cand relayout " + std::to_string(natW) + "x" + std::to_string(natH) + " -> " +
               std::to_string(placed.Width()) + "x" + std::to_string(placed.Height()) + " shown=" +
-              std::to_string(shown) + "/" + std::to_string(items_.size()));
+              std::to_string(shown) + "/" + std::to_string(items.size()));
       at2.x = placed.left;
       at2.y = placed.top;
       at = at2;
-      // PlaceCandidate may shrink the panel to the room it has: the window must use that size,
-      // or it still spills past the work area (Mac review 2026-11-06).
       ww = placed.Width();
       wh = placed.Height();
       Trace("cand place=" + std::to_string(how) + " at=" + std::to_string(at.x) + "," + std::to_string(at.y) +
@@ -264,7 +310,21 @@ class CandWin {
         stickyHow_ = -1;
       }
     }
-    SetWindowPos(hwnd_, HWND_TOPMOST, at.x, at.y, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    const bool wasVisible = IsWindowVisible(hwnd_) != FALSE;
+    const RECT nextRect{at.x, at.y, at.x + ww, at.y + wh};
+    const bool sameRect = wasVisible && EqualRect(&lastWinRect_, &nextRect);
+    const bool contentChanged = !wasVisible || items != items_ || pageNo != pageNo_ || isLast != isLast_ ||
+                                vertical_ != oldVert || nextFooterH != oldFooterH || dpi != oldDpi ||
+                                !SameCells(cells_, oldCells);
+    const bool sameVisual = !contentChanged && highlighted == highlighted_;
+    items_ = items;
+    metrics_ = std::move(metrics);
+    colIndexW_ = nextColIndexW;
+    pageNo_ = pageNo; isLast_ = isLast; highlighted_ = highlighted;
+    footerH_ = nextFooterH; arrowW_ = nextArrowW; labelW_ = nextLabelW; pagerMin_ = nextPagerMin;
+    pageLabel_ = std::move(nextPageLabel);
+    pick_ = std::move(pick); page_ = std::move(page); pressed_ = -1;
+    if (contentChanged) hovered_ = -1;
     if (page_) ArmWheel(); else DisarmWheel();
     // Some hosts (WebView2 panels such as Raycast's search, browser popups) hide their window
     // without a TSF focus change, so OnSetFocus(FALSE) never arrives and this topmost list stays
@@ -273,14 +333,31 @@ class CandWin {
     HWND fg = GetForegroundWindow();
     fgRoot_ = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
     if (fgRoot_) SetTimer(hwnd_, 2, 250, nullptr);
-    InvalidateRect(hwnd_, nullptr, TRUE);
+    if (sameRect && sameVisual) return;
+    if (!sameRect) {
+      UINT swp = SWP_NOACTIVATE | (wasVisible ? SWP_NOCOPYBITS : SWP_SHOWWINDOW);
+      if (wasVisible && lastWinRect_.left == nextRect.left && lastWinRect_.top == nextRect.top) swp |= SWP_NOMOVE;
+      if (wasVisible && (lastWinRect_.right - lastWinRect_.left) == ww && (lastWinRect_.bottom - lastWinRect_.top) == wh)
+        swp |= SWP_NOSIZE;
+      SetWindowPos(hwnd_, HWND_TOPMOST, at.x, at.y, ww, wh, swp);
+      lastWinRect_ = nextRect;
+    }
+    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+  }
+  void Reposition(POINT at, int lineAbove) {
+    if (!hwnd_ || !IsWindowVisible(hwnd_) || items_.empty() || hintOn_) return;
+    auto items = items_;
+    auto pick = pick_;
+    auto page = page_;
+    Show(items, at, lineAbove, origVertical_, pageSize_, std::move(pick), pageNo_, isLast_, highlighted_, std::move(page));
   }
   void Hide(bool force = false) {
     if (!hwnd_ || (hintOn_ && !force)) return;  // focus loss also cancels a mode hint
-    pick_ = {}; page_ = {}; pressed_ = -1;
+    pick_ = {}; page_ = {}; pressed_ = -1; hovered_ = -1; trackingLeave_ = false;
     footerH_ = 0;
+    lastWinRect_ = {};
     DisarmWheel();
-    if (force) { hintOn_ = false; KillTimer(hwnd_, 1); items_.clear(); }
+    if (force) { hintOn_ = false; KillTimer(hwnd_, 1); items_.clear(); metrics_.clear(); }
     KillTimer(hwnd_, 2);
     stickyHow_ = -1;
     ShowWindow(hwnd_, SW_HIDE);
@@ -294,14 +371,74 @@ class CandWin {
     if (hwnd_) SetTimer(hwnd_, 1, 400, nullptr);
   }
   void Destroy() {
-    pick_ = {}; page_ = {}; pressed_ = -1;
+    pick_ = {}; page_ = {}; pressed_ = -1; hovered_ = -1; trackingLeave_ = false;
+    lastWinRect_ = {};
     DisarmWheel();
     if (hwnd_) { KillTimer(hwnd_, 1); KillTimer(hwnd_, 2); DestroyWindow(hwnd_); }
     hwnd_ = nullptr;
+    ReleaseBackBuffer();
     if (font_) DeleteObject(font_); font_ = nullptr;
+    if (indexFont_) DeleteObject(indexFont_); indexFont_ = nullptr;
+    if (commentFont_) DeleteObject(commentFont_); commentFont_ = nullptr;
+    if (brBg_) DeleteObject(brBg_); brBg_ = nullptr;
+    if (brSel_) DeleteObject(brSel_); brSel_ = nullptr;
+    if (brHover_) DeleteObject(brHover_); brHover_ = nullptr;
+    if (brAccent_) DeleteObject(brAccent_); brAccent_ = nullptr;
+    if (brHair_) DeleteObject(brHair_); brHair_ = nullptr;
+    if (penSel_) DeleteObject(penSel_); penSel_ = nullptr;
+    if (penHover_) DeleteObject(penHover_); penHover_ = nullptr;
   }
 
  private:
+  struct ItemMetric { int indexW = 0, textW = 0, commentW = 0; };
+  static bool SameCells(const std::vector<kx::Rect> &a, const std::vector<kx::Rect> &b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (a[i].left != b[i].left || a[i].top != b[i].top || a[i].right != b[i].right || a[i].bottom != b[i].bottom)
+        return false;
+    return true;
+  }
+  int DpiForPoint(POINT pt) const {
+    using GetCtxFn = HANDLE(WINAPI *)(HWND);
+    using GetAwareFn = int(WINAPI *)(HANDLE);
+    using GetSysDpiFn = UINT(WINAPI *)();
+    using GetMonDpiFn = HRESULT(WINAPI *)(HMONITOR, int, UINT *, UINT *);
+    static HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    static auto getCtx = u32 ? (GetCtxFn)GetProcAddress(u32, "GetWindowDpiAwarenessContext") : nullptr;
+    static auto getAware = u32 ? (GetAwareFn)GetProcAddress(u32, "GetAwarenessFromDpiAwarenessContext") : nullptr;
+    static auto getSysDpi = u32 ? (GetSysDpiFn)GetProcAddress(u32, "GetDpiForSystem") : nullptr;
+    static HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    static auto getMonDpi = shcore ? (GetMonDpiFn)GetProcAddress(shcore, "GetDpiForMonitor") : nullptr;
+    if (hwnd_ && getCtx && getAware) {
+      int aw = getAware(getCtx(hwnd_));
+      if (aw == 0) return 96;  // DPI_AWARENESS_UNAWARE
+      if (aw == 1) return getSysDpi ? (int)getSysDpi() : 96;  // DPI_AWARENESS_SYSTEM_AWARE
+      if (aw == 2 && getMonDpi) {  // DPI_AWARENESS_PER_MONITOR_AWARE
+        HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        UINT dx = 0, dy = 0;
+        if (mon && SUCCEEDED(getMonDpi(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0) return (int)dx;
+      }
+    }
+    int d = hwnd_ ? (int)GetDpiForWindow(hwnd_) : 96;
+    return d > 0 ? d : 96;
+  }
+  void EnsureBrushes() {
+    if (!brBg_) brBg_ = CreateSolidBrush(RGB(0x16, 0x18, 0x1d));
+    if (!brSel_) brSel_ = CreateSolidBrush(RGB(0x25, 0x2a, 0x34));
+    if (!brHover_) brHover_ = CreateSolidBrush(RGB(0x1e, 0x22, 0x2a));
+    if (!brAccent_) brAccent_ = CreateSolidBrush(RGB(0xd4, 0xa8, 0x62));
+    if (!brHair_) brHair_ = CreateSolidBrush(RGB(0x26, 0x2b, 0x34));
+    if (!penSel_) penSel_ = CreatePen(PS_SOLID, 1, RGB(0x36, 0x3d, 0x4b));
+    if (!penHover_) penHover_ = CreatePen(PS_SOLID, 1, RGB(0x29, 0x2e, 0x38));
+  }
+  void ReleaseBackBuffer() {
+    if (memDC_) {
+      if (memOldBmp_) SelectObject(memDC_, memOldBmp_);
+      DeleteDC(memDC_);
+    }
+    if (memBmp_) DeleteObject(memBmp_);
+    memDC_ = nullptr; memBmp_ = nullptr; memOldBmp_ = nullptr; memW_ = 0; memH_ = 0;
+  }
   int HitItem(POINT pt) {
     if (hintOn_ || !pick_ || !IsWindowVisible(hwnd_) || !ScreenToClient(hwnd_, &pt)) return -1;
     RECT rc; GetClientRect(hwnd_, &rc);
@@ -336,14 +473,132 @@ class CandWin {
     hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"KINFXInputCand", L"", WS_POPUP | WS_BORDER,
                             0, 0, 10, 10, nullptr, nullptr, g_hinst, nullptr);
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, (LONG_PTR)this);
+    EnsureBrushes();
+    using DwmSetAttrFn = HRESULT(WINAPI *)(HWND, DWORD, const void *, DWORD);
+    static HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    static auto dwmSet = dwm ? (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute") : nullptr;
+    if (hwnd_ && dwmSet) {
+      BOOL dark = TRUE;
+      DWORD round = 2;  // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
+      COLORREF border = RGB(0x2d, 0x32, 0x3c);  // DWMWA_BORDER_COLOR = 34
+      dwmSet(hwnd_, 20, &dark, sizeof dark);
+      dwmSet(hwnd_, 33, &round, sizeof round);
+      dwmSet(hwnd_, 34, &border, sizeof border);
+    }
+  }
+  void PaintContent(HDC dc, const RECT &rc) {
+    EnsureBrushes();
+    FillRect(dc, &rc, brBg_);
+    SetBkMode(dc, TRANSPARENT);
+    const bool singleCol = vertical_ && (cells_.size() <= 1 || cells_.back().left == cells_[0].left);
+    HGDIOBJ oldFont = SelectObject(dc, font_);
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    for (size_t i = 0; i < items_.size() && i < cells_.size(); ++i) {
+      if (kx::IsEmpty(cells_[i])) continue;  // hidden: does not fit even after re-flow
+      const kx::Rect &cell = cells_[i];
+      const bool isSel = (int)i == highlighted_;
+      const bool isHov = !isSel && (int)i == hovered_ && !hintOn_;
+      if (isSel || isHov) {
+        RECT hr;
+        hr.top = cell.top + S(1);
+        hr.bottom = cell.bottom - S(1);
+        if (singleCol) {
+          hr.left = S(6);
+          hr.right = rc.right - S(6);
+        } else if (vertical_) {
+          hr.left = cell.left - S(6) > S(4) ? cell.left - S(6) : S(4);
+          hr.right = cell.right + S(6) < rc.right - S(4) ? cell.right + S(6) : rc.right - S(4);
+        } else {
+          const ItemMetric m = i < metrics_.size() ? metrics_[i] : ItemMetric{};
+          const int itemW = (m.indexW > 0 ? m.indexW + S(4) : 0) + m.textW + (m.commentW > 0 ? S(6) + m.commentW : 0);
+          const int contentRight = cell.left + itemW < cell.right ? cell.left + itemW : cell.right;
+          hr.left = cell.left - S(6) > S(4) ? cell.left - S(6) : S(4);
+          hr.right = contentRight + S(6) < rc.right - S(4) ? contentRight + S(6) : rc.right - S(4);
+        }
+        if (hr.right > hr.left && hr.bottom > hr.top) {
+          SelectObject(dc, isSel ? penSel_ : penHover_);
+          SelectObject(dc, isSel ? brSel_ : brHover_);
+          RoundRect(dc, hr.left, hr.top, hr.right, hr.bottom, S(6), S(6));
+          if (isSel) {
+            if (vertical_) {
+              RECT bar{hr.left + S(2), hr.top + S(5), hr.left + S(5), hr.bottom - S(5)};
+              if (bar.bottom > bar.top) FillRect(dc, &bar, brAccent_);
+            } else {
+              RECT bar{hr.left + S(6), hr.bottom - S(3), hr.right - S(6), hr.bottom - S(1)};
+              if (bar.right > bar.left) FillRect(dc, &bar, brAccent_);
+            }
+          }
+        }
+      }
+      const CandItem &item = items_[i];
+      if (hintOn_ || (items_.size() == 1 && item.index.empty() && item.comment.empty())) {
+        SelectObject(dc, font_);
+        SetTextColor(dc, RGB(0xf2, 0xf4, 0xf8));
+        RECT tr = rc;
+        DrawTextW(dc, item.text.c_str(), (int)item.text.size(), &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        continue;
+      }
+      const ItemMetric m = i < metrics_.size() ? metrics_[i] : ItemMetric{};
+      const int rowH = cell.bottom - cell.top;
+      int x = cell.left;
+      if (!item.index.empty()) {
+        SelectObject(dc, indexFont_);
+        SetTextColor(dc, isSel ? RGB(0xd4, 0xa8, 0x62) : RGB(0x76, 0x7f, 0x8e));
+        const int yIdx = cell.top + max(0, (rowH - indexH_) / 2);
+        TextOutW(dc, x, yIdx, item.index.c_str(), (int)item.index.size());
+        x += (vertical_ ? colIndexW_ + S(6) : m.indexW + S(4));
+      }
+      if (!item.text.empty()) {
+        SelectObject(dc, font_);
+        SetTextColor(dc, isSel ? RGB(0xf2, 0xf4, 0xf8) : RGB(0xdc, 0xe0, 0xe6));
+        const int yTxt = cell.top + max(0, (rowH - textH_) / 2);
+        TextOutW(dc, x, yTxt, item.text.c_str(), (int)item.text.size());
+        x += m.textW;
+      }
+      if (!item.comment.empty()) {
+        SelectObject(dc, commentFont_);
+        SetTextColor(dc, isSel ? RGB(0x9a, 0xa4, 0xb4) : RGB(0x7e, 0x88, 0x98));
+        const int yCom = cell.top + max(0, (rowH - commentH_) / 2);
+        x += vertical_ ? S(8) : S(6);
+        TextOutW(dc, x, yCom, item.comment.c_str(), (int)item.comment.size());
+      }
+    }
+    if (footerH_ > 0) PaintFooter(dc, rc);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldFont);
   }
   static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto *self = (CandWin *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (m == WM_ERASEBKGND) return 1;
     if (m == WM_NCHITTEST) {
       POINT pt = {(short)LOWORD(l), (short)HIWORD(l)};
       return self && self->HitItem(pt) >= 0 ? HTCLIENT : HTTRANSPARENT;
     }
     if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (m == WM_MOUSEMOVE && self) {
+      if (!self->trackingLeave_) {
+        TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, h, 0};
+        if (TrackMouseEvent(&tme)) self->trackingLeave_ = true;
+      }
+      POINT pt = {(short)LOWORD(l), (short)HIWORD(l)};
+      ClientToScreen(h, &pt);
+      int hit = self->HitItem(pt);
+      if (hit != self->hovered_) {
+        self->hovered_ = hit;
+        InvalidateRect(h, nullptr, FALSE);
+      }
+      return 0;
+    }
+    if (m == WM_MOUSELEAVE && self) {
+      self->trackingLeave_ = false;
+      if (self->hovered_ != -1) {
+        self->hovered_ = -1;
+        InvalidateRect(h, nullptr, FALSE);
+      }
+      return 0;
+    }
     if (m == WM_LBUTTONDOWN) {
       POINT pt; GetCursorPos(&pt); if (self) self->pressed_ = self->HitItem(pt); return 0;
     }
@@ -368,9 +623,8 @@ class CandWin {
       return 0;
     }
     if (m == WM_TIMER) {
-      auto *self = (CandWin *)GetWindowLongPtrW(h, GWLP_USERDATA);
       if (w == 1) {
-        if (self) self->hintOn_ = false;
+        if (self) { self->hintOn_ = false; self->lastWinRect_ = {}; self->hovered_ = -1; self->trackingLeave_ = false; }
         KillTimer(h, 1);
         KillTimer(h, 2);
         ShowWindow(h, SW_HIDE);
@@ -384,6 +638,10 @@ class CandWin {
         if (lost) {
           KillTimer(h, 2);
           self->hintOn_ = false;
+          self->hovered_ = -1;
+          self->trackingLeave_ = false;
+          self->lastWinRect_ = {};
+          self->stickyHow_ = -1;
           self->DisarmWheel();
           ShowWindow(h, SW_HIDE);
           Trace("cand hidden: app lost foreground");
@@ -393,58 +651,59 @@ class CandWin {
       return 0;
     }
     if (m == WM_PAINT) {
-      auto *self = (CandWin *)GetWindowLongPtrW(h, GWLP_USERDATA);
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(h, &ps);
       RECT rc;
       GetClientRect(h, &rc);
-      HBRUSH bg = CreateSolidBrush(RGB(0x2b, 0x26, 0x24));
-      FillRect(dc, &rc, bg);
-      DeleteObject(bg);
-      SetBkMode(dc, TRANSPARENT);
-      SetTextColor(dc, RGB(0xee, 0xe6, 0xdc));
-      HGDIOBJ old = SelectObject(dc, self->font_);
-      for (size_t i = 0; i < self->items_.size() && i < self->cells_.size(); ++i)
-        if (!kx::IsEmpty(self->cells_[i])) {  // hidden: does not fit even after re-flow
-          const kx::Rect &cell = self->cells_[i];
-          if ((int)i == self->highlighted_) {
-            // Crisp selection bar: light fill, dark text, so Up/Down is obvious on the dark panel.
-            RECT hr;
-            hr.top = cell.top + self->S(1);
-            hr.bottom = cell.bottom - self->S(1);
-            if (self->vertical_) { hr.left = self->S(4); hr.right = rc.right - self->S(4); }
-            else { hr.left = cell.left; hr.right = cell.right; }
-            if (hr.right < hr.left) hr.right = hr.left;
-            HBRUSH hi = CreateSolidBrush(RGB(0xf3, 0xe2, 0xc8));
-            FillRect(dc, &hr, hi);
-            DeleteObject(hi);
-            SetTextColor(dc, RGB(0x1f, 0x16, 0x12));
+      const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+      if (self && cw > 0 && ch > 0) {
+        if (!self->memDC_ || self->memW_ != cw || self->memH_ != ch) {
+          self->ReleaseBackBuffer();
+          self->memDC_ = CreateCompatibleDC(dc);
+          self->memBmp_ = CreateCompatibleBitmap(dc, cw, ch);
+          if (self->memDC_ && self->memBmp_) {
+            self->memOldBmp_ = SelectObject(self->memDC_, self->memBmp_);
+            self->memW_ = cw; self->memH_ = ch;
           } else {
-            SetTextColor(dc, RGB(0xee, 0xe6, 0xdc));
+            self->ReleaseBackBuffer();
           }
-          TextOutW(dc, cell.left, cell.top, self->items_[i].c_str(), (int)self->items_[i].size());
         }
-      if (self->footerH_ > 0) self->PaintFooter(dc, rc);
-      SelectObject(dc, old);
+        if (self->memDC_) {
+          self->PaintContent(self->memDC_, rc);
+          BitBlt(dc, 0, 0, cw, ch, self->memDC_, 0, 0, SRCCOPY);
+        } else {
+          self->PaintContent(dc, rc);
+        }
+      }
       EndPaint(h, &ps);
       return 0;
     }
     return DefWindowProcW(h, m, w, l);
   }
   HWND hwnd_ = nullptr;
-  HFONT font_ = nullptr;
-  std::vector<std::wstring> items_;
+  HFONT font_ = nullptr, indexFont_ = nullptr, commentFont_ = nullptr;
+  HBRUSH brBg_ = nullptr, brSel_ = nullptr, brHover_ = nullptr, brAccent_ = nullptr, brHair_ = nullptr;
+  HPEN penSel_ = nullptr, penHover_ = nullptr;
+  HDC memDC_ = nullptr;
+  HBITMAP memBmp_ = nullptr;
+  HGDIOBJ memOldBmp_ = nullptr;
+  int memW_ = 0, memH_ = 0;
+  std::vector<CandItem> items_;
+  std::vector<ItemMetric> metrics_;
   std::vector<kx::Rect> cells_;  // client-space cell per item: the one layout paint and hit-test share
   std::function<void(int)> pick_;
-  int pressed_ = -1;
-  bool vertical_ = true;
+  int pressed_ = -1, hovered_ = -1;
+  bool trackingLeave_ = false;
+  bool vertical_ = true, origVertical_ = true;
   bool hintOn_ = false;  // the window is showing 中/英 and must survive the next Hide()
   HWND fgRoot_ = nullptr;  // foreground root the list was shown for (timer 2 hides when it changes)
-  int lineH_ = 24;
+  int lineH_ = 24, textH_ = 21, indexH_ = 16, commentH_ = 15, colIndexW_ = 0;
   int dpi_ = 0;
+  int pageSize_ = 9;
   int stickyHow_ = -1;  // last side (0 below / 1 above / 2 right) while the panel stayed visible; cleared in Hide()
   int stickyTop_ = 0, stickyBottom_ = 0;  // caret line that side was chosen for
-  static const int kFontPx = 24;  // px at 96 DPI (0.1.3: a fixed 18 px, never DPI-scaled)
+  RECT lastWinRect_ = {};
+  static const int kFontPx = 21, kIndexPx = 15, kCommentPx = 14;
   static const int kPagePrev = 1000, kPageNext = 1001;  // HitItem codes; not candidate indexes
   int S(int px) const { return MulDiv(px, dpi_ ? dpi_ : 96, 96); }
   // Shared by paint and hit-test. Arrows are a fixed hit target; the label is centered between them.
@@ -468,18 +727,20 @@ class CandWin {
     if (!FooterRects(rc, &prev, &next, &label)) return;
     const int yLine = rc.bottom - footerH_;
     RECT line{S(8), yLine, rc.right - S(8), yLine + 1};
-    if (line.right > line.left) {
-      HBRUSH hair = CreateSolidBrush(RGB(0x5a, 0x52, 0x4c));
-      FillRect(dc, &line, hair);
-      DeleteObject(hair);
-    }
-    auto arrow = [&](const RECT &r, const wchar_t *glyph, bool on) {
-      SetTextColor(dc, on ? RGB(0xee, 0xe6, 0xdc) : RGB(0x6a, 0x62, 0x5c));
+    if (line.right > line.left) FillRect(dc, &line, brHair_);
+    SelectObject(dc, commentFont_);
+    auto arrow = [&](const RECT &r, const wchar_t *glyph, bool hov) {
+      if (hov) {
+        SelectObject(dc, penHover_);
+        SelectObject(dc, brHover_);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, S(4), S(4));
+      }
+      SetTextColor(dc, hov ? RGB(0xf2, 0xf4, 0xf8) : RGB(0xa8, 0xb2, 0xc0));
       DrawTextW(dc, glyph, -1, const_cast<RECT *>(&r), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
-    arrow(prev, L"◀", true);
-    arrow(next, L"▶", true);
-    SetTextColor(dc, RGB(0xb0, 0xa8, 0xa0));
+    arrow(prev, L"◀", hovered_ == kPagePrev);
+    arrow(next, L"▶", hovered_ == kPageNext);
+    SetTextColor(dc, RGB(0x7e, 0x88, 0x98));
     DrawTextW(dc, pageLabel_.c_str(), (int)pageLabel_.size(), &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   }
   void PageByWheel(bool down) {
@@ -553,7 +814,7 @@ class EditSession : public ITfEditSession {
 
 // ---------- the text service ----------
 class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCompositionSink,
-            public ITfThreadMgrEventSink, public ITfTextEditSink {
+            public ITfThreadMgrEventSink, public ITfTextEditSink, public ITfTextLayoutSink {
  public:
   Tip() { InterlockedIncrement(&g_refs); }
   ~Tip() { InterlockedDecrement(&g_refs); }
@@ -564,6 +825,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     else if (r == IID_ITfCompositionSink) *p = (ITfCompositionSink *)this;
     else if (r == IID_ITfThreadMgrEventSink) *p = (ITfThreadMgrEventSink *)this;
     else if (r == IID_ITfTextEditSink) *p = (ITfTextEditSink *)this;
+    else if (r == IID_ITfTextLayoutSink) *p = (ITfTextLayoutSink *)this;
     else { *p = nullptr; return E_NOINTERFACE; }
     AddRef();
     return S_OK;
@@ -644,7 +906,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   STDMETHODIMP OnTestKeyDown(ITfContext *c, WPARAM w, LPARAM l, BOOL *eaten) override {
     EnsureContext(c);
     *eaten = Process(w, l, false);
-    Tail(c);
+    Tail(c, *eaten != FALSE, w, false);
     // Paste: claim it here so OnKeyDown runs (sync edit session commits the held text), then OnKeyDown passes it to the app.
     if (paste_) *eaten = TRUE;
     return S_OK;
@@ -652,7 +914,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   STDMETHODIMP OnTestKeyUp(ITfContext *c, WPARAM w, LPARAM l, BOOL *eaten) override {
     EnsureContext(c);
     *eaten = Process(w, l, true);
-    Tail(c);
+    Tail(c, *eaten != FALSE, w, true);
     return S_OK;
   }
   STDMETHODIMP OnKeyDown(ITfContext *c, WPARAM w, LPARAM l, BOOL *eaten) override { *eaten = Handle(c, w, l, false); return S_OK; }
@@ -693,8 +955,42 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     return S_OK;
   }
 
+  STDMETHODIMP OnLayoutChange(ITfContext *c, TfLayoutCode lcode, ITfContextView *) override {
+    if (lcode != TF_LC_CHANGE || writing_ || !cands_ || !Same(c, focus_)) return S_OK;
+    const auto generation = generation_;
+    AddRef(); auto lifetime = Adopt(static_cast<ITfTextInputProcessorEx *>(this));
+    c->AddRef(); auto ctxRef = Adopt(c);
+    auto *es = new EditSession([this, lifetime, ctxRef, generation](TfEditCookie ec) {
+      if (generation != generation_ || !Same(ctxRef.get(), focus_) || !cands_) return;
+      gotAt_ = false;
+      POINT p = {0, 0};
+      int lh = 0;
+      if (comp_ && Same(ctxRef.get(), owner_)) {
+        ITfRange *r = nullptr;
+        if (SUCCEEDED(comp_->GetRange(&r)) && r) {
+          Below(ec, ctxRef.get(), r, &p, &lh);
+          r->Release();
+        }
+      } else {
+        TF_SELECTION sel = {};
+        ULONG n = 0;
+        if (SUCCEEDED(ctxRef->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1 && sel.range) {
+          Below(ec, ctxRef.get(), sel.range, &p, &lh);
+          sel.range->Release();
+        }
+      }
+      if (gotAt_ && generation == generation_ && Same(ctxRef.get(), focus_) && cands_)
+        cand_.Reposition(p, lh);
+    });
+    HRESULT hr = E_FAIL;
+    ctxRef->RequestEditSession(id_, es, TF_ES_ASYNC | TF_ES_READ, &hr);
+    es->Release();
+    return S_OK;
+  }
+
   STDMETHODIMP OnEndEdit(ITfContext *c, TfEditCookie ec, ITfEditRecord *record) override {
     if (writing_ || !Same(c, focus_)) return S_OK;
+    if (ignoreOwnEndEdit_) { ignoreOwnEndEdit_ = false; return S_OK; }
     const auto generation = generation_;
     // Every edit OnEndEdit triggers must be async (the app still holds the lock; MS docs for
     // ITfTextEditSink::OnEndEdit). That includes the blur a view/HWND change makes EnsureContext do.
@@ -742,8 +1038,10 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
 
   void ResetInput() {
     ++generation_;
-    pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = false;
+    pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = noUpdate_ = ignoreOwnEndEdit_ = hasLast_ = gotAt_ = false;
     pendW_ = 0;
+    shownPre_.clear();
+    shownPreCaret_ = -1;
     chord_ = KxChord();
     leftShift_.reset();
     last_ = POINT{-1, -1}; lastH_ = 0;
@@ -806,11 +1104,13 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     // TrackContext must not see (and release) the context this call is about to drop.
     ITfContext *old = focus_;
     const DWORD oldCookie = editCookie_;
-    focus_ = nullptr; editCookie_ = TF_INVALID_COOKIE;
+    const DWORD oldLayoutCookie = layoutCookie_;
+    focus_ = nullptr; editCookie_ = TF_INVALID_COOKIE; layoutCookie_ = TF_INVALID_COOKIE;
     if (old) {
       ITfSource *source = nullptr;
-      if (oldCookie != TF_INVALID_COOKIE && SUCCEEDED(old->QueryInterface(IID_ITfSource, (void **)&source))) {
-        source->UnadviseSink(oldCookie);
+      if (SUCCEEDED(old->QueryInterface(IID_ITfSource, (void **)&source))) {
+        if (oldCookie != TF_INVALID_COOKIE) source->UnadviseSink(oldCookie);
+        if (oldLayoutCookie != TF_INVALID_COOKIE) source->UnadviseSink(oldLayoutCookie);
         source->Release();
       }
       old->Release();
@@ -824,6 +1124,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       ITfSource *source = nullptr;
       if (SUCCEEDED(focus_->QueryInterface(IID_ITfSource, (void **)&source))) {
         source->AdviseSink(IID_ITfTextEditSink, (ITfTextEditSink *)this, &editCookie_);
+        source->AdviseSink(IID_ITfTextLayoutSink, (ITfTextLayoutSink *)this, &layoutCookie_);
         source->Release();
       }
     }
@@ -869,11 +1170,25 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   // A switch the sink ate in its own test path gets no OnKeyDown/OnKeyUp (TSF stops after the
   // eaten test), so the commit and the hint have to happen right there: an open preedit would
   // otherwise be cancelled by the app and the typed text lost.
-  void Tail(ITfContext *c) {
-    if (!switch_) return;
-    switch_ = false;
-    Update(c);
-    if (hint_) { hint_ = false; ShowHint(); }
+  void Tail(ITfContext *c, bool eaten, WPARAM w, bool up) {
+    if (switch_) {
+      switch_ = false;
+      Update(c);
+      if (hint_) { hint_ = false; ShowHint(); }
+      return;
+    }
+    if (!eaten && cands_ && !comp_ && sess_) {
+      if (!up && w == VK_TAB) kx_clear(sess_);
+      char *raw = kx_context(sess_);
+      std::string ctx = raw ? raw : "";
+      free(raw);
+      int sep = 0;
+      for (char ch : ctx) if (ch == '\x1f') ++sep;
+      if (sep < 6) {
+        cands_ = false;
+        cand_.Hide();
+      }
+    }
   }
 
   bool Process(WPARAM w, LPARAM l, bool up) {
@@ -885,6 +1200,8 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       if (same) return pendEaten_;
     }
     newline_ = false;  // only the key that set it (test + real call of one Return) may use it
+    noUpdate_ = false;
+    ignoreOwnEndEdit_ = false;
     int sym = KeySym(w, l), mask = Mask();
     const bool leftShift = IsLeftShift(w, l);
     // Unmapped keys (F1–F12, Win, PrintScreen: KeySym()==0) and other modifiers disarm a
@@ -933,7 +1250,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       if (!chord) {
         // Own the whole press, including auto-repeat and a disarmed release. The general
         // path must not send 0xffe1 again. A completing chord falls through to the toggle.
-        if (!sentShift) eaten = true;
+        if (!sentShift) { eaten = true; noUpdate_ = true; }
         pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
         return eaten;
       }
@@ -947,6 +1264,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       // Bare Right Shift is not a mode switch. Forwarding it arms ascii_composer's
       // shared shift timer and flips into English. Shift+key still arrives as the key.
       eaten = true;
+      noUpdate_ = true;
       pending_ = true; pendW_ = w; pendUp_ = up; pendEaten_ = eaten;
     } else if (sym && (paste || !(mask & (kControl | kAlt))) && Session() && (!up || modKey)) {
       // A still-armed Left Shift must be pressed into Rime before this key, so the later
@@ -1044,20 +1362,43 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   }
 
   // Screen point under the caret, for when TSF gave no text extent.
-  POINT CaretAt(int *lineH) {
-    POINT at = {-1, -1};
-    GetCaretPos(&at);
+  bool CaretAt(POINT *out, int *lineH) {
+    GUITHREADINFO gi = {sizeof gi};
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gi) && gi.hwndCaret && gi.rcCaret.bottom > gi.rcCaret.top) {
+      POINT pt = {gi.rcCaret.left, gi.rcCaret.bottom};
+      if (ClientToScreen(gi.hwndCaret, &pt)) {
+        *out = POINT{pt.x, pt.y + 2};
+        *lineH = gi.rcCaret.bottom - gi.rcCaret.top;
+        return true;
+      }
+    }
+    POINT pt = {};
     HWND fw = GetFocus();
-    if (fw) ClientToScreen(fw, &at);
-    at.y += 24;
-    *lineH = 24;
-    return at;
+    if (fw && GetCaretPos(&pt) && (pt.x != 0 || pt.y != 0) && ClientToScreen(fw, &pt)) {
+      *out = POINT{pt.x, pt.y + 24};
+      *lineH = 24;
+      return true;
+    }
+    if (fw) {
+      RECT wr = {};
+      if (GetWindowRect(fw, &wr) && wr.right > wr.left && wr.bottom > wr.top) {
+        *out = POINT{wr.left + 16, wr.bottom - 48};
+        *lineH = 24;
+        return true;
+      }
+    }
+    return false;
   }
 
   void ShowHint() {
     std::wstring s = kx::AsciiMode(sess_) ? L"英" : L"中";
-    int h = 0;
-    POINT at = last_.x >= 0 ? last_ : CaretAt(&h);
+    POINT at = {};
+    int h = 24;
+    if (hasLast_) { at = last_; h = lastH_ > 0 ? lastH_ : 24; }
+    else if (!CaretAt(&at, &h)) {
+      GetCursorPos(&at);
+      at.y += 24;
+    }
     cand_.Hint(s, at);
     Trace("hint [" + kx::Utf8(s) + "]");
   }
@@ -1102,9 +1443,11 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     EnsureContext(c);
     bool eaten = Process(w, l, up);
     pending_ = false;
+    const bool skipUpdate = noUpdate_;
+    noUpdate_ = false;
     // Update the document even for keys Rime let through: e.g. Return after a pick
     // closes the association list (Rime state changed) and must still reach the app.
-    Update(c);
+    if (!skipUpdate) Update(c);
     if (hint_) { hint_ = false; ShowHint(); }
     if (!up && FinishNewline()) return true;
     if (paste_ && !up) {
@@ -1142,54 +1485,82 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     f.push_back(ctx.substr(p));
     std::wstring pre = f.empty() ? L"" : kx::Wide(f[0]);
     const LONG preCaret = f.size() > 1 ? kx::DisplayCaretUtf16(f[0], f[1]) : (LONG)pre.size();
-    std::vector<std::wstring> cands;
+    std::vector<CandItem> cands;
     for (size_t i = 6; i < f.size(); i++) {
       std::string t = f[i], cm;
       size_t s = t.find('\x1e');
       if (s != std::string::npos) { cm = t.substr(s + 1); t = t.substr(0, s); }
-      cands.push_back(std::to_wstring((cands.size() + 1) % 10) + L". " + kx::Wide(t) + (cm.empty() ? L"" : L" " + kx::Wide(cm)));
+      cands.emplace_back(std::to_wstring((cands.size() + 1) % 10) + L".", kx::Wide(t), kx::Wide(cm));
     }
     if (!commit.empty()) Trace("commit [" + kx::Utf8(commit) + "]");
     if (!cands.empty()) Trace("view page=" + (f.size() > 2 ? f[2] : "") + " n=" + std::to_string(cands.size()) + " pre=[" + f[0] + "] raw=[" + Hex(f.size() > 6 ? f[6] : "") + "]");
     cands_ = !cands.empty();  // the association list a pick leaves open counts as candidates
-    POINT at = {-1, -1};
+    POINT at = {0, 0};
     int lineH = 0;
-    auto *es = new EditSession([&](TfEditCookie ec) {
-      if (generation != generation_ || !Same(c, focus_)) return;
-      ++writing_;
-      Write(ec, c, commit, pre, preCaret, &at, &lineH, generation);
-      --writing_;
-    });
-    HRESULT hr = E_FAIL;
-    HRESULT request = c->RequestEditSession(id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr);
-    es->Release();
-    if (generation != generation_) return;
-    if (FAILED(request) || FAILED(hr)) {
-      // The engine already gave up this commit (kx_take_commit). A refused sync lock — reachable from
-      // a mouse pick, which is not a keystroke — must not drop it: queue the same write async, bound
-      // to this generation and context so a later focus change cancels it instead of misplacing it.
-      if (!commit.empty()) {
-        AddRef(); auto lifetime = Adopt(static_cast<ITfTextInputProcessorEx *>(this));
-        c->AddRef(); auto ctxRef = Adopt(c);
-        auto *later = new EditSession([this, lifetime, ctxRef, commit, pre, preCaret, generation](TfEditCookie ec) {
-          if (generation != generation_ || !Same(ctxRef.get(), focus_)) return;
-          POINT p = {-1, -1}; int lh = 0;
-          ++writing_;
-          Write(ec, ctxRef.get(), commit, pre, preCaret, &p, &lh, generation);
-          --writing_;
+    gotAt_ = false;
+    const bool needWrite = !commit.empty() || (pre.empty() ? (comp_ != nullptr) : (!comp_ || pre != shownPre_ || preCaret != shownPreCaret_));
+    if (!needWrite) {
+      if (cands.empty()) { cand_.Hide(); return; }
+      if (!hasLast_ || comp_) {
+        auto *rs = new EditSession([&](TfEditCookie ec) {
+          if (generation != generation_ || !Same(c, focus_)) return;
+          TF_SELECTION sel = {};
+          ULONG n = 0;
+          if (SUCCEEDED(c->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n)) && n == 1 && sel.range) {
+            Below(ec, c, sel.range, &at, &lineH);
+            sel.range->Release();
+          }
         });
-        HRESULT hr2 = E_FAIL;
-        HRESULT r2 = c->RequestEditSession(id_, later, TF_ES_ASYNC | TF_ES_READWRITE, &hr2);
-        later->Release();
-        Trace("update sync refused request=" + std::to_string((long)request) + " hr=" + std::to_string((long)hr) +
-              " async=" + std::to_string((long)r2));
+        HRESULT rhr = E_FAIL;
+        c->RequestEditSession(id_, rs, TF_ES_SYNC | TF_ES_READ, &rhr);
+        rs->Release();
+        if (generation != generation_) return;
       }
-      cand_.Hide(true);
-      return;
+    } else {
+      auto *es = new EditSession([&](TfEditCookie ec) {
+        if (generation != generation_ || !Same(c, focus_)) return;
+        Write(ec, c, commit, pre, preCaret, &at, &lineH, generation);
+      });
+      HRESULT hr = E_FAIL;
+      ++writing_;
+      HRESULT request = c->RequestEditSession(id_, es, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+      --writing_;
+      es->Release();
+      if (generation != generation_) return;
+      if (FAILED(request) || FAILED(hr)) {
+        // The engine already gave up this commit (kx_take_commit). A refused sync lock — reachable from
+        // a mouse pick, which is not a keystroke — must not drop it: queue the same write async, bound
+        // to this generation and context so a later focus change cancels it instead of misplacing it.
+        if (!commit.empty() || !pre.empty() || comp_) {
+          AddRef(); auto lifetime = Adopt(static_cast<ITfTextInputProcessorEx *>(this));
+          c->AddRef(); auto ctxRef = Adopt(c);
+          auto *later = new EditSession([this, lifetime, ctxRef, commit, pre, preCaret, generation](TfEditCookie ec) {
+            if (generation != generation_ || !Same(ctxRef.get(), focus_)) return;
+            POINT p = {0, 0}; int lh = 0;
+            gotAt_ = false;
+            ++writing_;
+            Write(ec, ctxRef.get(), commit, pre, preCaret, &p, &lh, generation);
+            --writing_;
+            if (commitWritten_ || comp_) ignoreOwnEndEdit_ = true;
+            if (gotAt_ && generation == generation_ && Same(ctxRef.get(), focus_) && cands_)
+              cand_.Reposition(p, lh);
+          });
+          HRESULT hr2 = E_FAIL;
+          HRESULT r2 = c->RequestEditSession(id_, later, TF_ES_ASYNC | TF_ES_READWRITE, &hr2);
+          later->Release();
+          Trace("update sync refused request=" + std::to_string((long)request) + " hr=" + std::to_string((long)hr) +
+                " async=" + std::to_string((long)r2));
+        }
+        if (cands.empty() || !hasLast_) {
+          cand_.Hide(true);
+          return;
+        }
+      }
     }
     if (cands.empty()) { cand_.Hide(); return; }
-    if (at.x < 0 && last_.x >= 0) { at = last_; lineH = lastH_; }  // TSF gave no extent: stay where the preedit was
-    if (at.x < 0) at = CaretAt(&lineH);
+    if (!gotAt_ && hasLast_) { at = last_; lineH = lastH_; gotAt_ = true; }  // TSF gave no extent: stay where the preedit was
+    if (!gotAt_) gotAt_ = CaretAt(&at, &lineH);
+    if (!gotAt_) { GetCursorPos(&at); at.y += 24; lineH = 24; }
     auto it = kx::Current().find("candidate_layout");
     c->AddRef(); auto context = Adopt(c);
     HWND hwnd = GetFocus();
@@ -1279,7 +1650,16 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       return;
     }
     if (generation != generation_ || !Same(c, focus_)) return;
-    if (!comp_) Begin(ec, c);
+    if (!comp_) {
+      Begin(ec, c);
+      if (comp_ && generation == generation_ && Same(c, owner_)) {
+        ITfRange *prePos = nullptr;
+        if (SUCCEEDED(comp_->GetRange(&prePos)) && prePos) {
+          Below(ec, c, prePos, at, lineH);
+          prePos->Release();
+        }
+      }
+    }
     if (!comp_ || generation != generation_ || !Same(c, owner_)) return;
     comp_->AddRef();
     auto composition = Adopt(comp_);
@@ -1296,6 +1676,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
           SUCCEEDED(caret->ShiftEnd(ec, preCaret, &shifted, nullptr)) && shifted == preCaret &&
           generation == generation_ && Same(c, owner_)) {
         caret->Collapse(ec, TF_ANCHOR_END); SetSel(ec, c, caret);
+        if (SUCCEEDED(set)) shownPreCaret_ = preCaret;
         if (generation == generation_ && Same(c, focus_)) Below(ec, c, caret, at, lineH);
       }
       caret->Release();
@@ -1316,9 +1697,11 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       BOOL clipped;
       if (SUCCEEDED(caret->Collapse(ec, TF_ANCHOR_END)) && generation == generation_ &&
           Same(c, focus_) && SUCCEEDED(v->GetTextExt(ec, caret, &rc, &clipped)) &&
-          (rc.left || rc.bottom) && generation == generation_ && Same(c, focus_)) {
+          (rc.left || rc.top || rc.right || rc.bottom) && (rc.bottom > rc.top || rc.bottom != 0) &&
+          generation == generation_ && Same(c, focus_)) {
         at->x = rc.left; at->y = rc.bottom + 2;
-        *lineH = rc.bottom - rc.top;
+        const int lh = rc.bottom - rc.top;
+        *lineH = lh > 0 ? lh : (hasLast_ && lastH_ > 0 ? lastH_ : 24);
         // Native EDIT can return a successful but left-wrapped TSF extent after horizontal scroll.
         // Never substitute a browser/system caret or a caret belonging to another context/view.
         HWND fw = GetFocus(), viewWindow = nullptr;
@@ -1340,6 +1723,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
         }
         if (generation != generation_ || !Same(c, focus_)) { caret->Release(); v->Release(); return; }
         last_ = *at; lastH_ = *lineH;
+        hasLast_ = true; gotAt_ = true;
       }
       caret->Release();
     }
@@ -1377,6 +1761,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     auto context = Adopt(owner_);
     comp_ = nullptr; owner_ = nullptr;
     shownPre_.clear();
+    shownPreCaret_ = -1;
     if (composition && FAILED(composition->EndComposition(ec))) endFailed_ = true;
   }
 
@@ -1395,14 +1780,16 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   ITfComposition *comp_ = nullptr;
   ITfContext *owner_ = nullptr;  // the ONLY context whose edit cookie can touch comp_'s range
   std::wstring shownPre_;  // preedit last written into comp_'s range
+  LONG shownPreCaret_ = -1;
   ITfContext *focus_ = nullptr;
   ITfContextView *view_ = nullptr;
   HWND focusHwnd_ = nullptr, viewHwnd_ = nullptr;
-  DWORD threadCookie_ = TF_INVALID_COOKIE, editCookie_ = TF_INVALID_COOKIE;
+  DWORD threadCookie_ = TF_INVALID_COOKIE, editCookie_ = TF_INVALID_COOKIE, layoutCookie_ = TF_INVALID_COOKIE;
   unsigned long long generation_ = 0;
   unsigned writing_ = 0;
   POINT last_ = {-1, -1};
   int lastH_ = 0;
+  bool hasLast_ = false, gotAt_ = false;
   CandWin cand_;
   LangBar *lb_ = nullptr;
   bool lbAscii_ = false;  // mode the language bar is showing
@@ -1411,6 +1798,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   bool hint_ = false;  // a mode switch is waiting to be shown after the next Update
   bool switch_ = false;  // a mode switch happened in the test path: Tail() commits it
   bool pending_ = false, pendUp_ = false, pendEaten_ = false, paste_ = false;
+  bool noUpdate_ = false, ignoreOwnEndEdit_ = false;
   bool newline_ = false, newlineExt_ = false;  // claimed Return: FinishNewline re-sends it after the commit
   bool endFailed_ = false;  // the host refused EndComposition since the claim
   bool commitWritten_ = false, commitFailed_ = false;  // commit SetText accepted / refused since the claim

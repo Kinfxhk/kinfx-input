@@ -28,8 +28,9 @@ class CaretExtentSourceTests(unittest.TestCase):
 
     def test_existing_candidate_fallback_remains(self):
         update = SOURCE.split("  void Update(", 1)[1].split("  void Write(", 1)[0]
-        self.assertIn("if (at.x < 0 && last_.x >= 0)", update)
-        self.assertIn("if (at.x < 0) at = CaretAt(&lineH);", update)
+        self.assertNotIn("at.x < 0", update, "negative X is valid on left-side monitors")
+        self.assertIn("if (!gotAt_ && hasLast_)", update)
+        self.assertIn("if (!gotAt_) gotAt_ = CaretAt(&at, &lineH);", update)
         self.assertIn("at->x = rc.left; at->y = rc.bottom + 2;", BELOW)
         self.assertIn("last_ = *at; lastH_ = *lineH;", BELOW)
 

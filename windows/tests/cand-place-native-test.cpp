@@ -246,6 +246,30 @@ int main() {
     for (auto &r : c) if (!IsEmpty(r) && (r.right > cw || r.bottom > ch)) clipped = true;
     Check("P3 via FitCandidates: caret clear, no clipped visible cell", !Intersects(p, cr) && !clipped);
   }
+  {
+    // refFooterH keeps 1-page (footerH=0) and multi-page (footerH=38) on the same side at the top-edge boundary.
+    // Caret at y=300..330: 9*30 + 12 + 2 = 284 fits above (298 px), but 284 + 38 = 322 does NOT fit above.
+    const Rect boundary{100, 300, 108, 330};
+    const CandGeom g1{30, 14, 6, 20, 2, 1, 0, 0, 38};
+    const CandGeom g9{30, 14, 6, 20, 2, 1, 38, 160, 38};
+    std::vector<kx::Rect> c; int shown = -1; bool vert = false;
+    int howSingle = -1, howMulti = -1;
+    FitCandidates(std::vector<int>(1, 60), true, boundary, area, g1, &c, &shown, &howSingle, &vert, 9);
+    FitCandidates(std::vector<int>(9, 60), true, boundary, area, g9, &c, &shown, &howMulti, &vert, 9);
+    Check("refFooterH boundary: 1-page and multi-page share the same side", howSingle == howMulti && howSingle == 2);
+  }
+  {
+    // Negative-X left-side secondary monitor work area [-1920, 0].
+    const Rect leftArea{-1920, 0, 0, 1040};
+    const Rect leftCaret{-1600, 500, -1592, 530};
+    const CandGeom g{30, 14, 6, 20, 2, 1, 38, 160, 38};
+    std::vector<kx::Rect> c; int shown = -1; bool vert = false;
+    int howLeft = -1;
+    Rect p = FitCandidates(std::vector<int>(9, 60), true, leftCaret, leftArea, g, &c, &shown, &howLeft, &vert, 9);
+    Check("negative-X monitor: panel inside left monitor and clear of caret",
+          shown == 9 && p.left >= leftArea.left && p.right <= leftArea.right &&
+          p.top >= leftArea.top && p.bottom <= leftArea.bottom && !Intersects(p, leftCaret));
+  }
   std::printf("%d FAIL\n", fails);
   return fails ? 1 : 0;
 }

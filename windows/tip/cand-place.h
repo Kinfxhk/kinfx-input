@@ -146,8 +146,9 @@ inline std::vector<Rect> LayoutCells(const std::vector<int> &widths, int lineH, 
 // actual panel is then placed on that side via stickySide, and falls through to today's order when
 // it does not fit there.
 // footerH: pagination bar reserved under the cells (0 = no bar). minW: minimum client width
-// (0 = natural). Both default to 0 so a caller that does not page keeps today's geometry.
-struct CandGeom { int lineH, padX, padY, gapX, gap, inset, footerH = 0, minW = 0; };
+// (0 = natural). refFooterH: stable footer height reserved in the full-page side reference so
+// 1-page and multi-page lists do not flip sides near top/bottom edges. Default 0 keeps prior geometry.
+struct CandGeom { int lineH, padX, padY, gapX, gap, inset, footerH = 0, minW = 0, refFooterH = 0; };
 inline bool IsEmpty(const Rect &r) { return r.right <= r.left || r.bottom <= r.top; }
 inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect caret, const Rect &area,
                           const CandGeom &g, std::vector<Rect> *cells, int *visible, int *how, bool *vertOut,
@@ -165,10 +166,11 @@ inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect ca
   // Side follows a full page, not the current item count. Horizontal stays one row, so its
   // reference height is the natural height and behaviour is unchanged. A pager adds to that
   // reference too, or a full page that just fitted would cover the caret once the bar is drawn.
+  const int refFoot = g.refFooterH > foot ? g.refFooterH : foot;
   int refH = H + e;
   if (vertical) {
     const int page = pageSize < 1 ? 1 : pageSize;
-    refH = 2 * g.padY + page * g.lineH + e + foot;
+    refH = 2 * g.padY + page * g.lineH + e + refFoot;
   }
   int refHow = -1;
   PlaceCandidate(caret, W + e, refH, area, g.gap, preferAbove, &refHow);
