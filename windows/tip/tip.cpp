@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <msctf.h>
 #include <olectl.h>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <memory>
@@ -209,7 +210,7 @@ class CandWin {
       SelectObject(dc, old);
       ReleaseDC(hwnd_, dc);
     }
-    lineH_ = textH_ + S(10);
+    lineH_ = textH_ + S(7);
     int ww = 0, wh = 0;
     std::vector<int> widths;
     std::vector<ItemMetric> metrics;
@@ -217,9 +218,10 @@ class CandWin {
     widths.reserve(items.size());
     int nextColIndexW = 0;
     const bool showPager = (pageNo > 0 || !isLast) && !items.empty();
-    const int nextFooterH = showPager ? commentH_ + S(14) : 0;
-    const int refFooterH = pageSize > 1 ? commentH_ + S(14) : 0;
-    int nextPagerMin = 0, nextLabelW = 0;
+    const int nextFooterH = showPager ? commentH_ + S(12) : 0;
+    const int refFooterH = pageSize > 1 ? commentH_ + S(12) : 0;
+    int nextPagerMin = pageSize > 1 ? S(156) : 0;
+    int nextLabelW = 0;
     const int nextArrowW = showPager ? S(28) : 0;
     std::wstring nextPageLabel;
     {
@@ -334,15 +336,8 @@ class CandWin {
     fgRoot_ = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
     if (fgRoot_) SetTimer(hwnd_, 2, 250, nullptr);
     if (sameRect && sameVisual) return;
-    if (!sameRect) {
-      UINT swp = SWP_NOACTIVATE | (wasVisible ? SWP_NOCOPYBITS : SWP_SHOWWINDOW);
-      if (wasVisible && lastWinRect_.left == nextRect.left && lastWinRect_.top == nextRect.top) swp |= SWP_NOMOVE;
-      if (wasVisible && (lastWinRect_.right - lastWinRect_.left) == ww && (lastWinRect_.bottom - lastWinRect_.top) == wh)
-        swp |= SWP_NOSIZE;
-      SetWindowPos(hwnd_, HWND_TOPMOST, at.x, at.y, ww, wh, swp);
-      lastWinRect_ = nextRect;
-    }
-    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+    lastWinRect_ = nextRect;
+    Present(at.x, at.y, ww, wh, !wasVisible);
   }
   void Reposition(POINT at, int lineAbove) {
     if (!hwnd_ || !IsWindowVisible(hwnd_) || items_.empty() || hintOn_) return;
@@ -432,13 +427,88 @@ class CandWin {
     if (!penSel_) penSel_ = CreatePen(PS_SOLID, 1, RGB(0x36, 0x3d, 0x4b));
     if (!penHover_) penHover_ = CreatePen(PS_SOLID, 1, RGB(0x29, 0x2e, 0x38));
   }
+  bool EnsureBackBuffer(int cw, int ch) {
+    if (cw <= 0 || ch <= 0) return false;
+    if (memDC_ && memW_ == cw && memH_ == ch && memBits_) return true;
+    ReleaseBackBuffer();
+    memDC_ = CreateCompatibleDC(nullptr);
+    if (!memDC_) return false;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = cw;
+    bi.bmiHeader.biHeight = -ch;  // top-down 32-bit DIB
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    memBmp_ = CreateDIBSection(memDC_, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!memBmp_ || !bits) { ReleaseBackBuffer(); return false; }
+    memOldBmp_ = SelectObject(memDC_, memBmp_);
+    memBits_ = (DWORD *)bits;
+    memW_ = cw;
+    memH_ = ch;
+    return true;
+  }
+  void FinalizeRoundedAlpha(int w, int h) {
+    if (!memBits_ || w <= 0 || h <= 0) return;
+    GdiFlush();
+    const float r = (float)S(8) < 0.5f * (float)(w < h ? w : h) ? (float)S(8) : 0.5f * (float)(w < h ? w : h);
+    const int ir = (int)ceilf(r);
+    const int brR = 0x2d, brG = 0x32, brB = 0x3c;
+    const DWORD brPx = 0xFF000000u | (DWORD)(brR << 16) | (DWORD)(brG << 8) | (DWORD)brB;
+    auto clamp01 = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+    for (int y = 0; y < h; ++y) {
+      DWORD *row = memBits_ + y * w;
+      const int ly = y < ir ? y : (y >= h - ir ? h - 1 - y : -1);
+      for (int x = 0; x < w; ++x) {
+        const int lx = x < ir ? x : (x >= w - ir ? w - 1 - x : -1);
+        if (lx >= 0 && ly >= 0) {
+          const float dx = r - ((float)lx + 0.5f);
+          const float dy = r - ((float)ly + 0.5f);
+          if (dx > 0.0f && dy > 0.0f) {
+            const float d = sqrtf(dx * dx + dy * dy) - r;
+            const float cov = clamp01(0.5f - d);
+            if (cov <= 0.0f) { row[x] = 0; continue; }
+            const float bMix = clamp01(1.0f - fabsf(d + 0.5f));
+            const DWORD p = row[x];
+            const float pR = (float)((p >> 16) & 0xFF);
+            const float pG = (float)((p >> 8) & 0xFF);
+            const float pB = (float)(p & 0xFF);
+            const float mR = pR + ((float)brR - pR) * bMix;
+            const float mG = pG + ((float)brG - pG) * bMix;
+            const float mB = pB + ((float)brB - pB) * bMix;
+            const unsigned int a = (unsigned int)(cov * 255.0f + 0.5f);
+            const unsigned int outR = (unsigned int)(mR * cov + 0.5f);
+            const unsigned int outG = (unsigned int)(mG * cov + 0.5f);
+            const unsigned int outB = (unsigned int)(mB * cov + 0.5f);
+            row[x] = (a << 24) | ((outR < a ? outR : a) << 16) | ((outG < a ? outG : a) << 8) | (outB < a ? outB : a);
+            continue;
+          }
+        }
+        if (x == 0 || x == w - 1 || y == 0 || y == h - 1) row[x] = brPx;
+        else row[x] |= 0xFF000000u;
+      }
+    }
+  }
+  void Present(int x, int y, int w, int h, bool showIfHidden) {
+    if (!hwnd_ || w <= 0 || h <= 0 || !EnsureBackBuffer(w, h)) return;
+    PaintContent(memDC_, RECT{0, 0, w, h});
+    FinalizeRoundedAlpha(w, h);
+    POINT ptDst{x, y};
+    POINT ptSrc{0, 0};
+    SIZE sz{w, h};
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(hwnd_, nullptr, &ptDst, &sz, memDC_, &ptSrc, 0, &bf, ULW_ALPHA);
+    if (showIfHidden)
+      SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  }
   void ReleaseBackBuffer() {
     if (memDC_) {
       if (memOldBmp_) SelectObject(memDC_, memOldBmp_);
       DeleteDC(memDC_);
     }
     if (memBmp_) DeleteObject(memBmp_);
-    memDC_ = nullptr; memBmp_ = nullptr; memOldBmp_ = nullptr; memW_ = 0; memH_ = 0;
+    memDC_ = nullptr; memBmp_ = nullptr; memOldBmp_ = nullptr; memBits_ = nullptr; memW_ = 0; memH_ = 0;
   }
   int HitItem(POINT pt) {
     if (hintOn_ || !pick_ || !IsWindowVisible(hwnd_) || !ScreenToClient(hwnd_, &pt)) return -1;
@@ -471,21 +541,11 @@ class CandWin {
       RegisterClassW(&wc);
       reg = true;
     }
-    hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"KINFXInputCand", L"", WS_POPUP | WS_BORDER,
+    hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                            L"KINFXInputCand", L"", WS_POPUP,
                             0, 0, 10, 10, nullptr, nullptr, g_hinst, nullptr);
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, (LONG_PTR)this);
     EnsureBrushes();
-    using DwmSetAttrFn = HRESULT(WINAPI *)(HWND, DWORD, const void *, DWORD);
-    static HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    static auto dwmSet = dwm ? (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute") : nullptr;
-    if (hwnd_ && dwmSet) {
-      BOOL dark = TRUE;
-      DWORD round = 2;  // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
-      COLORREF border = RGB(0x2d, 0x32, 0x3c);  // DWMWA_BORDER_COLOR = 34
-      dwmSet(hwnd_, 20, &dark, sizeof dark);
-      dwmSet(hwnd_, 33, &round, sizeof round);
-      dwmSet(hwnd_, 34, &border, sizeof border);
-    }
   }
   void PaintContent(HDC dc, const RECT &rc) {
     EnsureBrushes();
@@ -588,7 +648,10 @@ class CandWin {
       int hit = self->HitItem(pt);
       if (hit != self->hovered_) {
         self->hovered_ = hit;
-        InvalidateRect(h, nullptr, FALSE);
+        const int lw = self->lastWinRect_.right - self->lastWinRect_.left;
+        const int lh = self->lastWinRect_.bottom - self->lastWinRect_.top;
+        if (IsWindowVisible(h) && lw > 0 && lh > 0)
+          self->Present(self->lastWinRect_.left, self->lastWinRect_.top, lw, lh, false);
       }
       return 0;
     }
@@ -596,7 +659,10 @@ class CandWin {
       self->trackingLeave_ = false;
       if (self->hovered_ != -1) {
         self->hovered_ = -1;
-        InvalidateRect(h, nullptr, FALSE);
+        const int lw = self->lastWinRect_.right - self->lastWinRect_.left;
+        const int lh = self->lastWinRect_.bottom - self->lastWinRect_.top;
+        if (IsWindowVisible(h) && lw > 0 && lh > 0)
+          self->Present(self->lastWinRect_.left, self->lastWinRect_.top, lw, lh, false);
       }
       return 0;
     }
@@ -653,29 +719,7 @@ class CandWin {
     }
     if (m == WM_PAINT) {
       PAINTSTRUCT ps;
-      HDC dc = BeginPaint(h, &ps);
-      RECT rc;
-      GetClientRect(h, &rc);
-      const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-      if (self && cw > 0 && ch > 0) {
-        if (!self->memDC_ || self->memW_ != cw || self->memH_ != ch) {
-          self->ReleaseBackBuffer();
-          self->memDC_ = CreateCompatibleDC(dc);
-          self->memBmp_ = CreateCompatibleBitmap(dc, cw, ch);
-          if (self->memDC_ && self->memBmp_) {
-            self->memOldBmp_ = SelectObject(self->memDC_, self->memBmp_);
-            self->memW_ = cw; self->memH_ = ch;
-          } else {
-            self->ReleaseBackBuffer();
-          }
-        }
-        if (self->memDC_) {
-          self->PaintContent(self->memDC_, rc);
-          BitBlt(dc, 0, 0, cw, ch, self->memDC_, 0, 0, SRCCOPY);
-        } else {
-          self->PaintContent(dc, rc);
-        }
-      }
+      BeginPaint(h, &ps);
       EndPaint(h, &ps);
       return 0;
     }
@@ -688,6 +732,7 @@ class CandWin {
   HDC memDC_ = nullptr;
   HBITMAP memBmp_ = nullptr;
   HGDIOBJ memOldBmp_ = nullptr;
+  DWORD *memBits_ = nullptr;
   int memW_ = 0, memH_ = 0;
   std::vector<CandItem> items_;
   std::vector<ItemMetric> metrics_;
@@ -704,7 +749,7 @@ class CandWin {
   int stickyHow_ = -1;  // last side (0 below / 1 above / 2 right) while the panel stayed visible; cleared in Hide()
   int stickyTop_ = 0, stickyBottom_ = 0;  // caret line that side was chosen for
   RECT lastWinRect_ = {};
-  static const int kFontPx = 21, kIndexPx = 15, kCommentPx = 14;
+  static const int kFontPx = 19, kIndexPx = 14, kCommentPx = 13;
   static const int kPagePrev = 1000, kPageNext = 1001;  // HitItem codes; not candidate indexes
   int S(int px) const { return MulDiv(px, dpi_ ? dpi_ : 96, 96); }
   // Shared by paint and hit-test. Arrows are a fixed hit target; the label is centered between them.
@@ -988,6 +1033,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
         if (!tsfAnchored_ || dy > tolY || dx > tolX) {
           tsfAnchored_ = true;
           anchoredAt_ = p;
+          if (comp_) { compAnchored_ = true; compAnchor_ = p; compLineH_ = lh; }
           cand_.Reposition(p, lh);
         }
       }
@@ -1048,7 +1094,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
 
   void ResetInput() {
     ++generation_;
-    pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = noUpdate_ = ignoreOwnEndEdit_ = hasLast_ = gotAt_ = tsfAnchored_ = false;
+    pending_ = pendUp_ = pendEaten_ = paste_ = switch_ = hint_ = cands_ = newline_ = newlineExt_ = endFailed_ = commitWritten_ = commitFailed_ = noUpdate_ = ignoreOwnEndEdit_ = hasLast_ = gotAt_ = tsfAnchored_ = compAnchored_ = false;
     pendW_ = 0;
     shownPre_.clear();
     shownPreCaret_ = -1;
@@ -1056,6 +1102,8 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     leftShift_.reset();
     last_ = POINT{-1, -1}; lastH_ = 0;
     anchoredAt_.x = anchoredAt_.y = 0;
+    compAnchor_.x = compAnchor_.y = 0;
+    compLineH_ = 24;
     cand_.Hide(true);
   }
 
@@ -1562,6 +1610,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
               if (!tsfAnchored_ || dy > tolY || dx > tolX) {
                 tsfAnchored_ = true;
                 anchoredAt_ = p;
+                if (comp_) { compAnchored_ = true; compAnchor_ = p; compLineH_ = lh; }
                 cand_.Reposition(p, lh);
               }
             }
@@ -1579,11 +1628,25 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
         }
       }
     }
-    if (cands.empty()) { tsfAnchored_ = false; cand_.Hide(); return; }
-    const bool fromTsf = gotAt_ || hasLast_;
+    if (cands.empty()) { tsfAnchored_ = false; compAnchored_ = false; cand_.Hide(); return; }
+    bool fromTsf = gotAt_ || hasLast_;
     if (!gotAt_ && hasLast_) { at = last_; lineH = lastH_; gotAt_ = true; }  // TSF gave no extent: stay where the preedit was
     if (!gotAt_) gotAt_ = CaretAt(&at, &lineH);
     if (!gotAt_) { GetCursorPos(&at); at.y += 24; lineH = 24; }
+    if (comp_ && compAnchored_) {
+      // Pin the candidate panel to the opening anchor for the entire composition (v -> vd -> vdh)
+      // so unstable mid-SetText extents never make the panel jump or creep horizontally.
+      at = compAnchor_;
+      lineH = compLineH_;
+      gotAt_ = true;
+      fromTsf = true;
+    } else if (comp_ && !compAnchored_ && fromTsf) {
+      compAnchored_ = true;
+      compAnchor_ = at;
+      compLineH_ = lineH;
+    } else if (!comp_) {
+      compAnchored_ = false;
+    }
     tsfAnchored_ = fromTsf;
     anchoredAt_ = at;
     auto it = kx::Current().find("candidate_layout");
@@ -1787,6 +1850,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     comp_ = nullptr; owner_ = nullptr;
     shownPre_.clear();
     shownPreCaret_ = -1;
+    compAnchored_ = false;
     if (composition && FAILED(composition->EndComposition(ec))) endFailed_ = true;
   }
 
@@ -1817,6 +1881,9 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   bool hasLast_ = false, gotAt_ = false;
   bool tsfAnchored_ = false;
   POINT anchoredAt_ = {0, 0};
+  bool compAnchored_ = false;
+  POINT compAnchor_ = {0, 0};
+  int compLineH_ = 24;
   CandWin cand_;
   LangBar *lb_ = nullptr;
   bool lbAscii_ = false;  // mode the language bar is showing
