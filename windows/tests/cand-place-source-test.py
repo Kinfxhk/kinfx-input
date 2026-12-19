@@ -14,7 +14,7 @@ class CandidatePlacement(unittest.TestCase):
         # final size, Mac review P2 round 2); the >=5 tall-list rule moved with it.
         self.assertIn('kx::FitCandidates(widths, vertical_, caretLine, area, geom, &cells_,', SRC)
         self.assertIn('pageSize, stick ? stickyHow_ : -1)', SRC)
-        self.assertIn('const bool preferAbove = vertical && pageSize >= 5;', HDR)
+        self.assertIn('const bool preferAbove = false;', HDR)
         self.assertIn('PlaceCandidate(caret, W + e, refH, area, g.gap, preferAbove, &refHow)', HDR)
         self.assertIn('PlaceCandidate(caret, W + e, H + e, area, g.gap, preferAbove, how, side)', HDR)
         self.assertIn('Show({s}, at, 20, true, 1)', SRC)
@@ -30,10 +30,11 @@ class CandidatePlacement(unittest.TestCase):
         self.assertIn('ww = placed.Width();', SRC)
         self.assertIn('wh = placed.Height();', SRC)
 
-    def test_tall_list_prefers_above(self):
-        # Page capacity of 5 or more asks for the space above; a short page keeps below.
-        # Side follows the configured page size, not the current item count (n >= 5 flipped the panel).
+    def test_below_before_above_and_never_blocks_typing_line(self):
+        # Always prefer below -> above (matching macOS and MS Quick). Never place beside the
+        # caret on the typing line (e.g. browser address bar) while room below or above exists.
         self.assertNotIn('vertical && n >= 5', HDR)
+        self.assertNotIn('if (preferAbove && rightFits)', HDR)
         self.assertIn('if (aboveFits && preferAbove)', HDR)
         self.assertIn('if (belowFits)', HDR)
 
@@ -42,9 +43,10 @@ class CandidatePlacement(unittest.TestCase):
         # is clamped into the work area.
         self.assertIn('const int belowSpace = area.bottom - (caret.bottom + gap);', HDR)
         self.assertIn('const int aboveSpace = (caret.top - gap) - area.top;', HDR)
-        # 7 original sides + 2 P3 no-room sides (right/left, d5e1863) + 3 sticky early returns
-        # (below/above/right, cand-stable); each still FitInside.
-        self.assertEqual(HDR.count('return FitInside('), 12)
+        # 6 original sides (right-on-preferAbove removed so address bar is never blocked) +
+        # 2 P3 no-room sides (right/left, d5e1863) + 3 sticky early returns (below/above/right);
+        # each still FitInside.
+        self.assertEqual(HDR.count('return FitInside('), 11)
         self.assertNotIn('return below;', HDR)
         self.assertNotIn('return above;', HDR)
 

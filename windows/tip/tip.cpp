@@ -270,7 +270,7 @@ class CandWin {
     RECT wr0, cr0;
     GetWindowRect(hwnd_, &wr0); GetClientRect(hwnd_, &cr0);
     const int inset = max(0, (int)((wr0.right - wr0.left) - cr0.right) / 2);  // WS_BORDER per side
-    const kx::CandGeom geom{lineH_, S(14), S(6), S(20), 2, inset, nextFooterH, nextPagerMin, refFooterH};
+    const kx::CandGeom geom{lineH_, S(14), S(6), S(20), S(4), inset, nextFooterH, nextPagerMin, refFooterH};
     const bool oldVert = vertical_;
     const int oldFooterH = footerH_;
     const std::vector<kx::Rect> oldCells = cells_;

@@ -56,10 +56,10 @@ int main() {
   const Rect topCaret{100, 4, 400, 34};
   r = PlaceCandidate(topCaret, 1600, 300, area, 2, true, &how);
   Check("tall list, no room above or beside: below", how == 0 && r.top >= topCaret.bottom && !Intersects(r, topCaret));
-  // 9. Tall list with no room above goes beside the caret, not over the row below it.
+  // 9. When no room above even with preferAbove, place below (never beside the caret blocking the typing line).
   const Rect highCaret{100, 40, 400, 70};
   r = PlaceCandidate(highCaret, 120, 300, area, 2, true, &how);
-  Check("tall list, no room above: right of caret", how == 2 && r.left >= highCaret.right && !Intersects(r, highCaret));
+  Check("tall list, no room above: falls back below", how == 0 && r.top >= highCaret.bottom && !Intersects(r, highCaret));
   Check("tall list, no room above: inside area", r.right <= area.right && r.bottom <= area.bottom);
   // 10. LayoutCells: natural vertical list is one column; every cell inside the panel.
   {
@@ -137,19 +137,16 @@ int main() {
     Check("fit with border: all shown, inside client", shown == 9 && ok(p, c, a, cr, 2) && hitLast(c));
   }
   {
-    // Ordinary case unchanged: room above for a natural column -> natural size, one column.
+    // Ordinary case: room below -> natural column below the caret.
     const CandGeom g{30, 14, 6, 20, 2, 1};
     std::vector<int> w(9, 60);
     std::vector<Rect> c; int shown = -1; bool vert = false;
     Rect p = FitCandidates(w, true, Rect{100, 500, 108, 530}, area, g, &c, &shown, &how, &vert, 9);
-    Check("fit natural: unchanged column above", vert && how == 1 && p.Height() == 12 + 9 * 30 + 2 && shown == 9);
-    // Short list below.
+    Check("fit natural: unchanged column below", vert && how == 0 && p.top >= 530 && p.Height() == 12 + 9 * 30 + 2 && shown == 9);
+    // Short list near top: below the caret (never beside blocking the typing line).
     std::vector<int> w3(3, 60);
-    // Expectation changed with the design: page capacity 9 prefers above even for n=3 (the old rule
-    // was n >= 5, so this caret went below). This caret's line starts at y=100, so a 3-row panel
-    // does not fit above and the prefer-above path goes right of the caret instead of below.
     p = FitCandidates(w3, true, caret, area, g, &c, &shown, &how, &vert, 9);
-    Check("fit short page, pageSize 9: not below (page capacity, not item count)", how == 2 && vert && shown == 3 && p.left >= caret.right);
+    Check("fit short page, pageSize 9: below caret", how == 0 && vert && shown == 3 && p.top >= caret.bottom);
     // Tall list fitting neither side becomes one row (the familiar fallback).
     const Rect strip{0, 0, 1920, 300};
     p = FitCandidates(w, true, Rect{100, 130, 108, 160}, strip, g, &c, &shown, &how, &vert, 9);
@@ -174,43 +171,38 @@ int main() {
     std::vector<int> w0;
     p = FitCandidates(w0, true, caret, area, g, &c, &shown, &how, &vert, 9);
     Check("fit empty: no cells", c.empty() && shown == 0);
-    // Same caret, page capacity 9, room on both sides: n=1 then n=9 then n=3 stay on one side.
+    // Same caret, page capacity 9, room on both sides: n=1 then n=9 then n=3 stay on one side (below).
     const Rect both{100, 500, 108, 530};
     int how1 = -1, how9 = -1, how3 = -1;
     FitCandidates(std::vector<int>(1, 60), true, both, area, g, &c, &shown, &how1, &vert, 9);
     FitCandidates(std::vector<int>(9, 60), true, both, area, g, &c, &shown, &how9, &vert, 9);
     FitCandidates(std::vector<int>(3, 60), true, both, area, g, &c, &shown, &how3, &vert, 9);
-    Check("fit pageSize 9: n=1/9/3 same side", how1 == how9 && how9 == how3 && how1 == 1);
-    // Stickiness: visible below, same caret line, list still fits below -> stays below.
+    Check("fit pageSize 9: n=1/9/3 same side", how1 == how9 && how9 == how3 && how1 == 0);
+    // Stickiness: visible above, same caret line, list still fits above -> stays above.
     int howSticky = -1;
-    Rect stuck = FitCandidates(std::vector<int>(9, 60), true, both, area, g, &c, &shown, &howSticky, &vert, 9, 0);
-    Check("sticky below: stays below while it fits", howSticky == 0 && stuck.top >= both.bottom);
-    // Same sticky side, but the natural panel no longer fits below -> moves (does not stay below).
+    Rect stuck = FitCandidates(std::vector<int>(9, 60), true, both, area, g, &c, &shown, &howSticky, &vert, 9, 1);
+    Check("sticky above: stays above while it fits", howSticky == 1 && stuck.bottom <= both.top);
+    // Same sticky side, but the natural panel no longer fits below -> moves above.
     const Rect lowLine{100, 980, 108, 1010};
     int howMoved = -1;
     Rect moved = FitCandidates(std::vector<int>(9, 60), true, lowLine, area, g, &c, &shown, &howMoved, &vert, 9, 0);
     Check("sticky below: moves when it no longer fits", howMoved != 0 && moved.bottom <= lowLine.top);
-    // Different caret line: the caller must not pass the old side. Passing sticky 0 keeps below;
-    // dropping it (stickySide -1, what Show does when top/bottom differ) follows the full-page side.
-    // Expectation changed with this design: a 1-item list at y=200 used to fit above (howOther == 1),
-    // but a full page of 9 is 284 px and only 198 px is free above, so the page side is right.
+    // Different caret line: sticky 1 (above) keeps above when honoured, while dropping it (-1) chooses below.
     int howStuck = -1, howOther = -1;
-    const Rect other{100, 200, 108, 230};
-    FitCandidates(std::vector<int>(1, 60), true, other, area, g, &c, &shown, &howStuck, &vert, 9, 0);
+    const Rect other{100, 500, 108, 530};
+    FitCandidates(std::vector<int>(1, 60), true, other, area, g, &c, &shown, &howStuck, &vert, 9, 1);
     FitCandidates(std::vector<int>(1, 60), true, other, area, g, &c, &shown, &howOther, &vert, 9, -1);
-    Check("different caret line: sticky ignored", howStuck == 0 && howOther == 2 && howOther != howStuck);
-    // Side follows a FULL page, not the current item count. VM (DLL 630966d): caret line ~y 62..92
-    // in a work area whose top is 0, so ~60 px above. n=1 (52 px) fitted above; n=9 (356 px) did
-    // not, so preferAbove sent it right. A full page of 9 does not fit above either, so n=1/9/3
-    // must share that side (right), not flip above <-> right as the list grows and shrinks.
+    Check("different caret line: sticky ignored", howStuck == 1 && howOther == 0 && howOther != howStuck);
+    // Top edge / browser address bar: n=1, n=9, n=3 MUST all sit BELOW the caret line, never right of it.
     const Rect topLine{91, 62, 99, 92};
     const Rect topArea{0, 0, 1024, 728};
     const CandGeom gt{38, 14, 6, 20, 2, 1};
     int howT1 = -1, howT9 = -1, howT3 = -1;
-    FitCandidates(std::vector<int>(1, 40), true, topLine, topArea, gt, &c, &shown, &howT1, &vert, 9);
-    FitCandidates(std::vector<int>(9, 40), true, topLine, topArea, gt, &c, &shown, &howT9, &vert, 9);
-    FitCandidates(std::vector<int>(3, 40), true, topLine, topArea, gt, &c, &shown, &howT3, &vert, 9);
-    Check("fit top edge, pageSize 9: n=1/9/3 same side", howT1 == howT9 && howT9 == howT3 && howT1 != -1);
+    Rect rT1 = FitCandidates(std::vector<int>(1, 40), true, topLine, topArea, gt, &c, &shown, &howT1, &vert, 9);
+    Rect rT9 = FitCandidates(std::vector<int>(9, 40), true, topLine, topArea, gt, &c, &shown, &howT9, &vert, 9);
+    Rect rT3 = FitCandidates(std::vector<int>(3, 40), true, topLine, topArea, gt, &c, &shown, &howT3, &vert, 9);
+    Check("fit top edge, pageSize 9: n=1/9/3 same side (below)",
+          howT1 == 0 && howT9 == 0 && howT3 == 0 && rT1.top >= topLine.bottom && rT9.top >= topLine.bottom && rT3.top >= topLine.bottom);
     // Bottom edge: only room above. A short list used to drop below; a full page cannot, so both stay above.
     const Rect botLine{100, 980, 108, 1010};
     int howB1 = -1, howB9 = -1;
@@ -247,16 +239,30 @@ int main() {
     Check("P3 via FitCandidates: caret clear, no clipped visible cell", !Intersects(p, cr) && !clipped);
   }
   {
-    // refFooterH keeps 1-page (footerH=0) and multi-page (footerH=38) on the same side at the top-edge boundary.
-    // Caret at y=300..330: 9*30 + 12 + 2 = 284 fits above (298 px), but 284 + 38 = 322 does NOT fit above.
-    const Rect boundary{100, 300, 108, 330};
+    // refFooterH keeps 1-page (footerH=0) and multi-page (footerH=38) on the same side near the bottom edge.
+    // Caret at y=710..740 in area bottom 1040: 9*30 + 12 + 2 = 284 fits below (298 px),
+    // but 284 + 38 = 322 does NOT fit below, so both 1-page and 9-page go above (how == 1).
+    const Rect boundary{100, 710, 108, 740};
     const CandGeom g1{30, 14, 6, 20, 2, 1, 0, 0, 38};
     const CandGeom g9{30, 14, 6, 20, 2, 1, 38, 160, 38};
     std::vector<kx::Rect> c; int shown = -1; bool vert = false;
     int howSingle = -1, howMulti = -1;
     FitCandidates(std::vector<int>(1, 60), true, boundary, area, g1, &c, &shown, &howSingle, &vert, 9);
     FitCandidates(std::vector<int>(9, 60), true, boundary, area, g9, &c, &shown, &howMulti, &vert, 9);
-    Check("refFooterH boundary: 1-page and multi-page share the same side", howSingle == howMulti && howSingle == 2);
+    Check("refFooterH boundary: 1-page and multi-page share the same side", howSingle == howMulti && howSingle == 1);
+  }
+  {
+    // Browser address bar regression: caret at y=50..78 must always place candidates BELOW,
+    // never beside the caret blocking the URL text being typed.
+    const Rect addrCaret{220, 50, 228, 78};
+    const CandGeom ga{30, 14, 6, 20, 4, 0, 30, 156, 30};
+    std::vector<kx::Rect> c; int shown = -1; bool vert = false;
+    int howA1 = -1, howA9 = -1;
+    Rect p1 = FitCandidates(std::vector<int>(1, 60), true, addrCaret, area, ga, &c, &shown, &howA1, &vert, 9);
+    Rect p9 = FitCandidates(std::vector<int>(9, 60), true, addrCaret, area, ga, &c, &shown, &howA9, &vert, 9);
+    Check("browser address bar: n=1 and n=9 both below typing line",
+          howA1 == 0 && howA9 == 0 && p1.top >= addrCaret.bottom + 4 && p9.top >= addrCaret.bottom + 4 &&
+          !Intersects(p1, addrCaret) && !Intersects(p9, addrCaret));
   }
   {
     // Negative-X left-side secondary monitor work area [-1920, 0].

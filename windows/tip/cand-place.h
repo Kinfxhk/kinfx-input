@@ -50,9 +50,6 @@ inline Rect PlaceCandidate(Rect caret, int w, int h, const Rect &area, int gap, 
   const bool rightFits = right.right <= area.right && right.bottom <= area.bottom;
   if (stickySide == 2 && rightFits) { if (how) *how = 2; return FitInside(right, area); }
   if (aboveFits && preferAbove) { if (how) *how = 1; return FitInside(above, area); }
-  // A tall list that cannot go above must not hang over the rows below the caret either: the
-  // next input of a Qt/Electron form lives there. Put it beside the caret instead.
-  if (preferAbove && rightFits) { if (how) *how = 2; return FitInside(right, area); }
   if (belowFits) { if (how) *how = 0; return FitInside(below, area); }
   if (aboveFits) { if (how) *how = 1; return FitInside(above, area); }
   if (aboveSpace >= belowSpace && aboveSpace > 0) {
@@ -154,7 +151,10 @@ inline Rect FitCandidates(const std::vector<int> &widths, bool vertical, Rect ca
                           const CandGeom &g, std::vector<Rect> *cells, int *visible, int *how, bool *vertOut,
                           int pageSize = 9, int stickySide = -1) {
   const int n = (int)widths.size();
-  const bool preferAbove = vertical && pageSize >= 5;
+  // Always prefer below the caret, then above near the bottom edge (matching macOS & MS Quick).
+  // Placing a vertical list beside the caret at the top of the screen blocks the browser address
+  // bar and every subsequent character typed on that line.
+  const bool preferAbove = false;
   const int big = 1 << 30;
   int W = 0, H = 0;
   bool vert = vertical;
