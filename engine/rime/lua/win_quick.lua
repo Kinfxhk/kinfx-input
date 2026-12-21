@@ -64,6 +64,9 @@ local function state_for(env)
       history_seq = 0,
       history_loaded = false,
       history_path = nil,
+      history_dirty = false,
+      history_dirty_count = 0,
+      history_last_save = 0,
       pending_code = "",
       hot_slots = {},
     }
@@ -143,20 +146,38 @@ local function load_history(st)
 end
 
 local function save_history(st)
+  if not st.history_dirty then
+    return
+  end
   local path = history_file(st)
   if not path then
     return
   end
-  local f = io.open(path, "w")
+  -- Atomic write via temp file + rename so crashes never truncate history to 0 bytes.
+  local tmp = path .. ".tmp"
+  local f = io.open(tmp, "w")
   if not f then
     return
   end
+  local ok = true
   for code, bucket in pairs(st.history) do
     for _, item in ipairs(bucket) do
-      f:write(code, "\t", item.text, "\t", tostring(item.n or 1), "\n")
+      if not f:write(code, "\t", item.text, "\t", tostring(item.n or 1), "\n") then
+        ok = false
+        break
+      end
     end
+    if not ok then break end
   end
   f:close()
+  if ok then
+    os.rename(tmp, path)
+    st.history_dirty = false
+    st.history_dirty_count = 0
+    st.history_last_save = os.time()
+  else
+    os.remove(tmp)
+  end
 end
 
 local function sort_hist(bucket)
@@ -203,7 +224,15 @@ local function note_history(env, code, text)
   while #bucket > 9 do
     table.remove(bucket)
   end
-  save_history(st)
+  -- Batch writes instead of truncating and rewriting the full TSV on every keystroke.
+  st.history_dirty = true
+  st.history_dirty_count = (st.history_dirty_count or 0) + 1
+  local now = os.time()
+  if st.history_dirty_count >= 25 or (st.history_last_save > 0 and (now - st.history_last_save) >= 15) then
+    save_history(st)
+  elseif st.history_last_save == 0 then
+    st.history_last_save = now
+  end
 end
 
 local function sorted_history(env, code)
@@ -410,6 +439,11 @@ local function note_select_key(env, ctx, repr)
     return
   end
   local ps = page_size_of(env)
+  -- Only multi-page 1-2 letter Quick codes can ever open the hot wrap page;
+  -- skip disk/memory churn for single-page codes and 3+ letter phrases.
+  if #code > 2 or not is_multi(seg, ps) then
+    return
+  end
   local start = page_start_of(seg, ps)
   local index = start
   if digit then
@@ -438,11 +472,21 @@ local function processor_init(env)
       ctx:set_option(EXPAND_OPTION, false)
     end
   end)
+  -- Shell triggers atomic history flush on deactivate/sleep/terminate.
+  env.flush_conn = env.engine.context.property_update_notifier:connect(function(ctx, name)
+    if name == "kinfx_flush_history" and ctx:get_property(name) == "1" then
+      save_history(state_for(env))
+    end
+  end)
 end
 
 local function processor_fini(env)
+  save_history(state_for(env))
   if env.expand_conn then
     env.expand_conn:disconnect()
+  end
+  if env.flush_conn then
+    env.flush_conn:disconnect()
   end
 end
 

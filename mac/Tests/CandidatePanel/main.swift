@@ -252,12 +252,19 @@ if let window = app.windows.first(where: { $0.isVisible }) {
     check(nextFront != nil && !(nextFront is NSTextField) && nextFront?.toolTip == "下一頁", "next-page ClickTarget carries tooltip")
   } else { check(false, "pager buttons present for tooltip check") }
 } else { check(false, "paged footer visible") }
+func hasPageTarget(_ arrow: NSTextField) -> Bool {
+  guard let content = arrow.superview else { return false }
+  let point = content.convert(NSPoint(x: arrow.frame.midX, y: arrow.frame.midY), to: content.superview)
+  guard let hit = content.hitTest(point) else { return false }
+  return hit !== arrow && hit.toolTip == arrow.toolTip
+}
 var firstPage = paged
 firstPage.pageNo = 0
 firstPage.isLastPage = false
 panel.show(firstPage, below: caret, vertical: true)
 if let window = app.windows.first(where: { $0.isVisible }) {
   let arrows = window.contentView!.subviews.compactMap { $0 as? NSTextField }.filter { $0.stringValue == "◀" || $0.stringValue == "▶" }
+  check(arrows.first { $0.stringValue == "◀" }.map(hasPageTarget) == false, "disabled previous arrow has no click target")
   check(arrows.first { $0.stringValue == "◀" }?.textColor == .tertiaryLabelColor, "previous page is dimmed on page 1")
   check(arrows.first { $0.stringValue == "▶" }?.textColor == .labelColor, "next page stays active when more pages remain")
 } else { check(false, "first-page footer visible") }
@@ -267,6 +274,7 @@ lastPage.isLastPage = true
 panel.show(lastPage, below: caret, vertical: true)
 if let window = app.windows.first(where: { $0.isVisible }) {
   let arrows = window.contentView!.subviews.compactMap { $0 as? NSTextField }.filter { $0.stringValue == "◀" || $0.stringValue == "▶" }
+  check(arrows.first { $0.stringValue == "▶" }.map(hasPageTarget) == false, "disabled next arrow has no click target")
   check(arrows.first { $0.stringValue == "▶" }?.textColor == .tertiaryLabelColor, "next page is dimmed on the last page")
   check(arrows.first { $0.stringValue == "◀" }?.textColor == .labelColor, "previous page stays active after page 1")
 } else { check(false, "last-page footer visible") }

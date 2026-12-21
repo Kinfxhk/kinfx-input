@@ -26,12 +26,20 @@
 	<string>KINFX 速成中英混打</string>
 	<key>CFBundleDisplayName</key>
 	<string>KINFX 速成中英混打</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.5</string>
+	<string>0.1.15</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>15</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Ka Kin Ho (KINFX). All rights reserved.</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
@@ -41,7 +49,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>InputMethodConnectionName</key>
-	<string>KINFXInput_Connection</string>
+	<string>hk.kinfx.inputmethod.KINFXInput_Connection</string>
 	<key>InputMethodServerControllerClass</key>
 	<string>KINFXInputController</string>
 	<key>InputMethodServerDelegateClass</key>

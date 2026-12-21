@@ -2,12 +2,16 @@
 #define KX_SHIM_H
 #include <stdint.h>
 
+void kx_set_version(const char *version);
+void kx_set_min_log_level(int level);
 int kx_start(const char *shared_dir, const char *user_dir, const char *log_dir, int full_check);
 int kx_redeploy(void);
 uintptr_t kx_session(const char *schema);
 int kx_alive(uintptr_t s);
 void kx_destroy(uintptr_t s);
 void kx_clear(uintptr_t s);
+void kx_abort(uintptr_t s);
+void kx_flush(uintptr_t s);
 int kx_key(uintptr_t s, int keycode, int mask);
 int kx_select_candidate_on_current_page(uintptr_t s, int index);
 int kx_commit_composition(uintptr_t s);

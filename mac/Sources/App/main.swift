@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   static let panel = CandidatePanel()
   var settingsWindow: SettingsWindow?
   private var lockFd: Int32 = -1
+  private var memoryPressureSource: DispatchSourceMemoryPressure?
+  private var sigtermSource: DispatchSourceSignal?
+  private var sleepObserver: NSObjectProtocol?
 
   func applicationDidFinishLaunching(_ n: Notification) {
     if CommandLine.arguments.contains("--register") {  // pkg postinstall
@@ -35,8 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     if CommandLine.arguments.contains("--settings") {
       // Settings only: write settings.json; the running input method rebuilds on its
-      // next activation. Never run a second librime on the same user dir, and never
-      // take the server lock.
+      // next activation or Darwin notification. Never run a second librime on the
+      // same user dir, and never take the server lock.
       showSettings()
       return
     }
@@ -45,10 +48,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       showSettings()
       return
     }
-    do { try AppDelegate.engine.start() } catch { NSLog("KINFX Input: engine start failed: \(error)") }
+    // Register IMKServer first so macOS sees our Mach connection immediately on cold boot,
+    // then start librime (fast pre-seeded path ~5ms).
     let name = Bundle.main.infoDictionary?["InputMethodConnectionName"] as? String ?? ""
     AppDelegate.server = IMKServer(name: name, bundleIdentifier: Bundle.main.bundleIdentifier)
+    do { try AppDelegate.engine.start() } catch { NSLog("KINFX Input: engine start failed: \(error)") }
+    installLifecycleHooks()
     Trace.log("server \(name) -> \(AppDelegate.server == nil ? "FAILED" : "ok"), engine started=\(AppDelegate.engine.started)")
+  }
+
+  private func installLifecycleHooks() {
+    let mp = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+    mp.setEventHandler { [weak self] in
+      AppDelegate.engine?.reclaimMemory()
+      AppDelegate.panel.trimMemory()
+      if self?.settingsWindow?.isVisible == false { self?.settingsWindow = nil }
+    }
+    mp.resume()
+    memoryPressureSource = mp
+
+    // Flush batched win_quick history cleanly on SIGTERM (installer upgrade / logout).
+    signal(SIGTERM, SIG_IGN)
+    let sig = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    sig.setEventHandler {
+      AppDelegate.engine?.flushAll()
+      exit(0)
+    }
+    sig.resume()
+    sigtermSource = sig
+
+    sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+      AppDelegate.engine?.flushAll()
+    }
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    AppDelegate.engine?.flushAll()
+    if let obs = sleepObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(obs)
+      sleepObserver = nil
+    }
   }
 
   /// Acquires an exclusive non-blocking flock on `userDir/server.lock` for the
@@ -75,6 +115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApp.setActivationPolicy(.accessory)
     settingsWindow?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !flag { showSettings() }
+    return true
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool {

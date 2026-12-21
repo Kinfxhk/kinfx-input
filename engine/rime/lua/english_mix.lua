@@ -76,6 +76,8 @@ local function commit_text(env, text, ascii)
   remember_tail(ctx, text)
 end
 local META_MASK = 0x10000000 -- kMetaMask (1 << 28)
+local LOCK_MASK = 0x00000002 -- kLockMask (1 << 1, Caps Lock)
+local function caps_on(key) return math.floor(key.modifier / LOCK_MASK) % 2 == 1 end
 
 local function config_int(config, path, default)
   local v = config:get_int(path)
@@ -139,32 +141,35 @@ end
 -- as Chinese. A small Lua set of names and their prefixes (a few thousand
 -- short strings) is fine for the heap; the big English table stays native.
 local names_cache, name_prefix_cache = nil, nil
+local function load_names_file(path, names, prefixes)
+  local fh = path and io.open(path, "r")
+  if not fh then return end
+  for line in fh:lines() do
+    line = line:gsub("\r$", "")
+    if line ~= "" and line:sub(1, 1) ~= "#" then
+      local text, code = line:match("^([^\t]+)\t([a-z][a-z0-9]*)%s*$")
+      if not code then
+        code = line:match("^([a-z][a-z0-9]*)%s*$")
+        text = code
+      end
+      if code then
+        names[code] = text
+        for i = 1, #code do
+          prefixes[code:sub(1, i)] = true
+        end
+      end
+    end
+  end
+  fh:close()
+end
 local function load_names()
   if names_cache then
     return names_cache, name_prefix_cache
   end
   names_cache, name_prefix_cache = {}, {}
-  local path = user_file("kinfx_en_names.txt")
-  local fh = path and io.open(path, "r")
-  if fh then
-    for line in fh:lines() do
-      line = line:gsub("\r$", "")
-      if line ~= "" and line:sub(1, 1) ~= "#" then
-        local text, code = line:match("^([^\t]+)\t([a-z][a-z0-9]*)%s*$")
-        if not code then
-          code = line:match("^([a-z][a-z0-9]*)%s*$")
-          text = code
-        end
-        if code then
-          names_cache[code] = text
-          for i = 1, #code do
-            name_prefix_cache[code:sub(1, i)] = true
-          end
-        end
-      end
-    end
-    fh:close()
-  end
+  load_names_file(user_file("kinfx_en_names.txt"), names_cache, name_prefix_cache)
+  -- Optional user-owned overlay (never overwritten by app upgrades).
+  load_names_file(user_file("user_en_names.txt"), names_cache, name_prefix_cache)
   return names_cache, name_prefix_cache
 end
 
@@ -248,6 +253,14 @@ end
 local function clear_hint(_ctx)
 end
 
+local function with_guard(fn)
+  local prev = S.guard
+  S.guard = true
+  local ok, err = pcall(fn)
+  S.guard = prev
+  if not ok then error(err) end
+end
+
 local function flush(env)
   local text = S.pending
   local was = S.tracking
@@ -257,9 +270,7 @@ local function flush(env)
   if was and env.letters then
     local ctx = env.engine.context
     if ctx:is_composing() then
-      S.guard = true
-      pcall(function() ctx:refresh_non_confirmed_composition() end)
-      S.guard = false
+      with_guard(function() pcall(function() ctx:refresh_non_confirmed_composition() end) end)
     end
   end
   if text == "" then
@@ -282,9 +293,7 @@ local function rescue_end(env)
 end
 
 local function set_input(ctx, text)
-  S.guard = true
-  ctx.input = text
-  S.guard = false
+  with_guard(function() ctx.input = text end)
 end
 
 -- The top-out candidate v0.4.1's speller would confirm for a full 2-letter code.
@@ -397,9 +406,7 @@ end
 local function commit_word(env, ctx, text)
   reset()
   env.dot = nil
-  S.guard = true
-  ctx:clear()
-  S.guard = false
+  with_guard(function() ctx:clear() end)
   -- 。 is only the held-dot sentinel here, never final English punctuation.
   if text and ascii_dot(env, ctx) then text = text:gsub("。", ".") end
   commit_text(env, text)
@@ -434,15 +441,14 @@ local ASSOC_PUNCT = {
 
 -- English contraction stems: only these runs hold an apostrophe (don't it's we're).
 local APOS_STEM = {}
-for w in ("don can won isn aren wasn weren doesn didn hasn haven hadn couldn wouldn shouldn mustn needn it let that what there here who he she we you they"):gmatch("%a+") do
+for w in ("i don can won isn aren wasn weren doesn didn hasn haven hadn couldn wouldn shouldn mustn needn ain it let that what where when why how there here who he she we you they"):gmatch("%a+") do
   APOS_STEM[w] = true
 end
 
 -- After word + ".", letters stay Latin only while they spell a domain / file suffix
--- (openai.com, llama.cpp, node.js); otherwise "." was a full stop (hello.vd1 -> hello。好).
--- shortcut: fixed suffix list, add entries when a real token misses.
+-- (openai.com, llama.cpp, node.js, gov.hk); otherwise "." was a full stop (hello.vd1 -> hello。好).
 local DOT_SUFFIX, DOT_FULL = {}, {}
-for w in ("com net org io ai app dev co hk tw cn jp uk us me tv gg xyz info edu gov js ts py rb go rs md txt json yaml yml toml cpp hpp lua sh html css xml csv pdf png jpg jpeg gif svg mp3 mp4 mov zip dmg pkg exe dll deb apk"):gmatch("%a+") do
+for w in ("com net org io ai app dev co hk tw cn jp uk us sg au ca de fr kr me tv gg xyz info edu gov pro cloud so ly to js ts jsx tsx py rb go rs md txt json yaml yml toml cpp hpp c cc h m mm swift java kt cs php sql vue svelte lua sh html css xml csv pdf png jpg jpeg gif svg webp avif heic mp3 mp4 mov wav flac mkv zip tar gz bz2 xz dmg pkg exe dll deb apk ipa iso doc docx xls xlsx ppt pptx pages numbers key env lock log ini cfg conf plist icns"):gmatch("%a+") do
   DOT_FULL[w] = true
   for i = 1, #w do
     DOT_SUFFIX[w:sub(1, i)] = true
@@ -450,7 +456,7 @@ for w in ("com net org io ai app dev co hk tw cn jp uk us me tv gg xyz info edu 
 end
 
 local UNIT_PREFIX, UNIT_FULL = {}, {}
-for w in ("cm mm km kg mg ml gb mb kb tb hz px pt in ft lb oz ms ns ma kv rpm v a w"):gmatch("%a+") do
+for w in ("cm mm km kg mg ml gb mb kb tb hz mhz ghz gbps mbps kbps px pt in ft lb oz ms ns ma kv rpm fps db wh mah dpi ppi st nd rd th am pm k p d g h s m v a w"):gmatch("%a+") do
   UNIT_FULL[w] = true
   for i = 1, #w do
     UNIT_PREFIX[w:sub(1, i)] = true
@@ -819,6 +825,7 @@ local function init(env)
     if env.inline_origin ~= c.input then env.inline_origin = nil end
     c:set_property("kinfx_blur", blur_text(env, c))
     publish_display(env, c)
+    env.updated_this_key = true
   end)
   if not env.smart then
     return
@@ -834,13 +841,15 @@ local function init(env)
       commit_text(env, text)
     end
   end, 0)
-  -- Composition cleared from outside (focus change, schema switch): drop the run.
+  -- Composition cleared from outside (focus change, schema switch, Cmd shortcut abort): drop the run.
   env.update_conn = ctx.update_notifier:connect(function(c)
     activate(env)
     if not S.guard and (c.input or "") == "" then
       env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil, nil
       reset()
-      if R.alive then
+      if c:get_property("kinfx_abort") == "1" then
+        rescue_drop()
+      elseif R.alive then
         rescue_end(env)
       end
     end
@@ -915,9 +924,7 @@ end
 local function backspace(env, ctx)
   local raw = S.raw:sub(1, -2)
   reset()
-  S.guard = true
-  ctx:clear()
-  S.guard = false
+  with_guard(function() ctx:clear() end)
   if raw == "" then
     return
   end
@@ -967,42 +974,15 @@ local function paste_key(env, key)
   return env.engine.context:is_composing()
 end
 
--- Clipboard text for a paste typed while the association list shows.
--- shortcut: one shell call per paste (Windows ~0.3 s for powershell); upgrade
--- to a native clipboard API if users find it slow.
-local function read_clipboard()
-  local cmd = "pbpaste 2>/dev/null || wl-paste -n 2>/dev/null || xclip -o -selection clipboard 2>/dev/null"
-  if package.config:sub(1, 1) == "\\" then
-    cmd = 'powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::Out.Write((Get-Clipboard -Raw))"'
-  end
-  local ok, text = pcall(function()
-    local fh = io.popen(cmd, "r")
-    if not fh then
-      return nil
-    end
-    local t = fh:read("*a")
-    fh:close()
-    return t
-  end)
-  if ok and text and text ~= "" then
-    return text
-  end
-  return nil
-end
-
 local function dispatch(key, env)
   local kc = key.keycode
   if paste_key(env, key) then
     local ctx = env.engine.context
-    -- After a pick nothing is composed but the association list shows: paste
-    -- here so the list survives (passing the key on closes it). Clipboard
-    -- unreadable: fall through and hand the key to the app as before.
+    -- Association list open: close it and return kRejected so the host app
+    -- handles native paste (preserves images, rich text, files, zero shell spawn).
     if (ctx:get_property("kinfx_assoc_code") or "") ~= "" and (ctx.input or "") == "" then
-      local text = read_clipboard()
-      if text then
-        commit_text(env, text)
-        return kAccepted
-      end
+      close_assoc(ctx)
+      return kRejected
     end
     -- 0.1.2: paste mid-composition keeps the Windows model: the held top-outs
     -- reach the app (already committed in Windows), the letters drop, then the
@@ -1010,9 +990,7 @@ local function dispatch(key, env)
     rescue_end(env)
     flush(env)
     env.dot, env.digit_tail = nil, nil
-    S.guard = true
-    env.engine.context:clear()
-    S.guard = false
+    with_guard(function() env.engine.context:clear() end)
     return kRejected
   end
   if not R.alive then
@@ -1119,9 +1097,7 @@ local function dot_key(env, key)
     env.latin_apos = false
     reset()
     local ctx = env.engine.context
-    S.guard = true
-    ctx:clear()
-    S.guard = false
+    with_guard(function() ctx:clear() end)
     return kAccepted
   end
   if paste_key(env, key) then
@@ -1134,6 +1110,13 @@ local function dot_key(env, key)
     else
       d.tail, d.raw = d.tail:sub(1, -2), d.raw:sub(1, -2) -- a typo inside the suffix
     end
+    return nil
+  end
+  -- Multi-part ccTLDs (gov.hk, com.hk, edu.hk, co.uk): a dot after a valid
+  -- suffix starts a nested suffix check while keeping the full URL Latin.
+  if kc == 0x2e and not (key:ctrl() or key:alt() or key:super()) and DOT_FULL[d.tail] then
+    d.fallback = (env.engine.context.input or "") .. "。"
+    d.tail, d.raw = "", ""
     return nil
   end
   local letter = not (key:ctrl() or key:alt() or key:super())
@@ -1370,9 +1353,7 @@ finish_plan = function(env, plan)
   reset()
   rescue_drop()
   ctx:set_property("kinfx_assoc_code", "")
-  S.guard = true
-  ctx:clear()
-  S.guard = false
+  with_guard(function() ctx:clear() end)
   -- The plan already includes width conversion. Bypass the formatter once,
   -- only after clear, so toggling the option cannot retranslate live input.
   if text ~= "" then
@@ -1478,6 +1459,12 @@ local function func(key, env)
     env.assoc_tap = false
     if env.shift_down then env.shift_used = true end
     if env.rshift_down then env.rshift_used = true end
+    -- Entering full-width punctuation clears any stray Ctrl+. ascii_punct lock
+    -- so Shift+Space always gives the expected Chinese punctuation immediately.
+    local c = env.engine.context
+    if not c:get_option("full_shape") and c:get_option("ascii_punct") then
+      c:set_option("ascii_punct", false)
+    end
     -- The key_binder flips full_shape after this processor returns; the frontend
     -- observes that option change and broadcasts/persists it (see kxcore.py /
     -- Engine.swift). Nothing to persist here — the frontend is the sole writer.
@@ -1545,7 +1532,7 @@ local function func(key, env)
     end
     if kc0 == 0x2c or kc0 == 0x3b or kc0 == 0x29 or kc0 == 0x5d or kc0 == 0x7d
        or (is_symbol(kc0) and seg0:has_tag("uppercase")
-           and not ("-_+.'"):find(string.char(kc0), 1, true))
+           and not ("-_+.'#"):find(string.char(kc0), 1, true))
        or kc0 == 0xff0d or kc0 == 0xff8d then
       commit_word(env, ctx0, ctx0:get_commit_text() .. (kc0 < 0x80 and string.char(kc0) or ""))
       return kAccepted
@@ -1613,9 +1600,7 @@ local function func(key, env)
     elseif kc == 0xff1b then
       env.latin, env.latin_apos, env.dot = nil, false, nil
       reset()
-      S.guard = true
-      ctx:clear()
-      S.guard = false
+      with_guard(function() ctx:clear() end)
       return kAccepted
     elseif paste_key(env, key) then
       env.latin, env.latin_apos, env.dot = nil, false, nil
@@ -1637,6 +1622,15 @@ local function func(key, env)
      and not (ctx:has_menu() and (key.keycode == 0x3d or (key.keycode == 0x2d and env.hyphen == "off")))
      and (env.ascii_punct_default or (key.keycode ~= 0x5d and key.keycode ~= 0x7d))
      and ctx:get_property("kinfx_punct_tail") == "latin" then
+    commit_text(env, string.char(key.keycode), true)
+    return kAccepted
+  end
+  -- In full_shape, date/ratio/percent separators after digits (- / %) stay half-width
+  -- (2026-12-17, 12/17, 100%) instead of turning into － ／ ％.
+  if r == kNoop and not key:release() and not (key:ctrl() or key:alt() or key:super())
+     and not ctx:is_composing() and not ctx:get_option("ascii_mode")
+     and (key.keycode == 0x2d or key.keycode == 0x2f or key.keycode == 0x25)
+     and ctx:get_property("kinfx_digit_tail") == "1" then
     commit_text(env, string.char(key.keycode), true)
     return kAccepted
   end
@@ -1668,7 +1662,7 @@ local function func(key, env)
 end
 
 local function typed_capital(key)
-  if key:ctrl() or key:alt() or key:super() then return nil end
+  if key:ctrl() or key:alt() or key:super() or caps_on(key) then return nil end
   local kc = key.keycode
   if kc >= 0x41 and kc <= 0x5a then return string.char(kc) end
   -- Some front ends send Shift+v as keycode 'v' plus the Shift mask, not 'V'.
@@ -1778,9 +1772,7 @@ function process(key, env)
     if env.clipboard ~= "keep" and key:ctrl() and not key:alt() and not key:super()
        and CLIP[repr:match("^Control%+([a-z])$") or ""] and ctx:is_composing() then
       flush(env)
-      S.guard = true
-      ctx:clear()
-      S.guard = false
+      with_guard(function() ctx:clear() end)
       return kNoop
     end
     -- ASCII punctuation (Ctrl+.): every symbol commits itself as ASCII, after
@@ -1927,6 +1919,17 @@ function process(key, env)
   local plain = not (key:ctrl() or key:alt() or key:super())
   local input = ctx.input or ""
 
+  -- Caps Lock active: never swallow or mangle Caps Lock letters into camel_raw.
+  -- Commit any pending composition cleanly and pass through to ascii_composer
+  -- (good_old_caps_lock: true) so macOS outputs exact uppercase / Shift+lowercase.
+  if plain and caps_on(key) and ((kc >= 0x41 and kc <= 0x5a) or (kc >= 0x61 and kc <= 0x7a)) then
+    if S.tracking or ctx:is_composing() then
+      flush(env)
+      with_guard(function() ctx:clear() end)
+    end
+    return kNoop
+  end
+
   -- A standalone digit stays half-width under full_shape: the global
   -- ShapeFormatter would otherwise turn 60cm into ６０cm. Only when nothing
   -- is composing — a digit inside a code, or an open association list, still
@@ -1949,6 +1952,12 @@ function process(key, env)
       reset()
     end
     if S.tracking then
+      -- If the user explicitly paged past page 0, they are picking Chinese:
+      -- flush and top-out the paged candidate instead of continuing English.
+      if menu_page(env, ctx) > 0 then
+        flush(env)
+        return kNoop
+      end
       local raw = S.raw .. repr
       if can_extend(env, raw) and input:match("^[a-z]*$") then
         if extend(env, ctx, repr) then
@@ -2053,7 +2062,9 @@ function process(key, env)
 
   -- Trailing digits stay in the Latin token (gpt4, utf8, sha256, mp3) instead of
   -- selecting a Chinese candidate. A 3-letter Chinese phrase (ofc2 → 無錯) and
-  -- a 1–2 letter Sucheng code (vd1) still select.
+  -- valid 1–2 letter Sucheng picks (vd1, m1, x1, x2) still select.
+  -- For a 1-letter code whose menu has NO candidate at that digit (e.g. m4, x86,
+  -- or digit 0), hold as Latin instead of letting selector silently swallow it.
   local digit = plain and S.tracking and S.raw ~= "" and digit_char(key) or nil
   if digit then
     local nxt = S.raw .. digit
@@ -2061,7 +2072,16 @@ function process(key, env)
     local english = #S.raw >= 3 and not chinese_held(ctx)
       and ((space_allowed(env, S.raw) and space_text(env, S.raw))
         or unknown_space_ok(env, ctx))
-    if named or english then
+    local out_of_range_single = false
+    if #S.raw == 1 and ctx:has_menu() then
+      local _, seg, ps = menu_page(env, ctx)
+      local dnum = tonumber(digit) or 0
+      if dnum == 0 or (seg and seg:get_candidate_at(dnum - 1) == nil) then
+        out_of_range_single = true
+      end
+      local _ = ps
+    end
+    if named or english or out_of_range_single then
       local shown = env.names[nxt]
       if not shown then
         local stem = S.raw
@@ -2084,6 +2104,21 @@ function process(key, env)
     end
   end
 
+  -- Tab / Shift+Tab while composing: finalize cleanly (like blur) and pass
+  -- Tab through to the app so IDE autocomplete, terminals, spreadsheets, and
+  -- web forms never dump garbage top-outs or leave stuck preedit behind.
+  if not key:release() and (kc == 0xff09 or kc == 0xfe20)
+     and not (key:ctrl() or key:alt() or key:super()) then
+    if assoc_active(ctx) then
+      close_assoc(ctx)
+      return kNoop
+    end
+    if S.tracking or R.alive or ctx:is_composing() or hidden_hold(env, ctx) then
+      blur(env)
+      return kNoop
+    end
+    return kNoop
+  end
   if not S.tracking then
     return kNoop
   end
@@ -2147,12 +2182,14 @@ function process(key, env)
       return kNoop
     end
   end
-  -- Once this is an English word, every typed symbol is ASCII. Dot/hyphen/
-  -- contraction continuation rules above still run first; Chinese menus still
-  -- retain their number/Space/arrow/equal bindings.
+  -- Once this is an English word, every typed symbol is ASCII (including '='
+  -- in assignments like width=100). Chinese menus still retain '=' paging.
   local _, mseg, mps = menu_page(env, ctx)
   local can_page = mseg and mseg:get_candidate_at(mps) ~= nil and S.pending == ""
-  if plain and can_page
+  local confirmed_en = #S.raw >= 3 and not chinese_held(ctx)
+    and ((space_allowed(env, S.raw) and space_text(env, S.raw) ~= nil)
+      or unknown_space_ok(env, ctx))
+  if plain and can_page and not confirmed_en
      and (kc == 0x3d or (kc == 0x2d and env.hyphen == "off")) then
     flush(env)
     return kNoop
@@ -2324,9 +2361,7 @@ return {
       elseif ctx:is_composing() then
         -- Empty-input composition that is not an association placeholder.
         -- Clear it; a synthetic Return would look like a newline and revoke tails.
-        S.guard = true
-        ctx:clear()
-        S.guard = false
+        with_guard(function() ctx:clear() end)
       end
       env.mode_flushing = false
     end
@@ -2353,6 +2388,7 @@ return {
       publish_hold(env, ctx)
       return kAccepted
     end
+    env.updated_this_key = false
     local r = func(key, env)
     -- A genuine newline resets the whole script context for the next line: it
     -- ends a digit-led run (60cm CR vd1 -> 60cm CR 好) AND clears the preceding
@@ -2372,8 +2408,16 @@ return {
       ctx:set_property("kinfx_digit_tail", "")
       ctx:set_property("kinfx_punct_tail", "")
     end
-    ctx:set_property("kinfx_blur", blur_text(env, ctx))
-    publish_display(env, ctx)
+    -- Skip duplicate work when idle with no hidden hold and update_notifier already ran.
+    local active_state = (ctx.input or "") ~= "" or S.tracking or R.alive or hidden_hold(env, ctx)
+    if active_state or not env.updated_this_key then
+      ctx:set_property("kinfx_blur", active_state and blur_text(env, ctx) or "")
+      if active_state then
+        publish_display(env, ctx)
+      elseif (ctx:get_property("kinfx_display") or "") ~= "" then
+        ctx:set_property("kinfx_display", "")
+      end
+    end
     publish_hold(env, ctx)
     return r
   end },

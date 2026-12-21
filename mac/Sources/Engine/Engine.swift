@@ -26,11 +26,29 @@ struct RimeView {
     }
   }
 
-  // Rime reports the cursor in UTF-8 bytes; AppKit wants UTF-16 units.
+  // Rime reports the cursor in UTF-8 bytes; AppKit wants UTF-16 code units.
+  // Computed in O(n) directly over UTF-8 bytes with zero heap allocation,
+  // accurately counting 4-byte UTF-8 sequences (CJK Ext B+) as 2 UTF-16 units.
   var cursorUTF16: Int {
-    let bytes = Array(preedit.utf8)
-    let n = min(max(cursorBytes, 0), bytes.count)
-    return (String(decoding: bytes[0..<n], as: UTF8.self)).utf16.count
+    let utf8 = preedit.utf8
+    guard cursorBytes > 0, !utf8.isEmpty else { return 0 }
+    var remaining = min(cursorBytes, utf8.count)
+    var units = 0
+    var idx = utf8.startIndex
+    while remaining > 0 && idx < utf8.endIndex {
+      let b = utf8[idx]
+      let step: Int
+      if b < 0x80 { step = 1 }
+      else if b < 0xE0 { step = 2 }
+      else if b < 0xF0 { step = 3 }
+      else { step = 4 }
+      if step > remaining { break }
+      remaining -= step
+      units += (step == 4) ? 2 : 1
+      let dist = utf8.distance(from: idx, to: utf8.endIndex)
+      utf8.formIndex(&idx, offsetBy: min(step, dist))
+    }
+    return units
   }
 }
 
@@ -51,19 +69,53 @@ final class Engine {
   var settingsPath: String { userDir + "/settings.json" }
   var customPath: String { userDir + "/\(Engine.schema).custom.yaml" }
 
+  static let settingsChangedDarwinName = "hk.kinfx.inputmethod.KINFXInput.settingsChanged" as CFString
+  private var darwinRegistered = false
+
   // The Lua scripts read their word lists from the user data dir; keep that copy
   // equal to the bundle, and keep the Rime patch equal to settings.json.
   func prepareUserDir() throws {
     let fm = FileManager.default
     try fm.createDirectory(atPath: userDir + "/log", withIntermediateDirectories: true)
+    let bundleVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.15"
+    let verStampPath = userDir + "/.bundle-version"
+    let prevVer = try? String(contentsOfFile: verStampPath, encoding: .utf8)
+    let upgraded = (prevVer != bundleVer)
+    if upgraded {
+      // Clear stale compiled userDir/build artifacts across app upgrades so updated
+      // schemas/tables take effect cleanly.
+      try? fm.removeItem(atPath: userDir + "/build")
+    }
     for name in Engine.bundledTextFiles {
       let src = sharedDir + "/" + name, dst = userDir + "/" + name
+      if !upgraded, fm.fileExists(atPath: dst), fm.contentsEqual(atPath: src, andPath: dst) { continue }
       if fm.contentsEqual(atPath: src, andPath: dst) { continue }
       try? fm.removeItem(atPath: dst)
       try fm.copyItem(atPath: src, toPath: dst)
     }
     settings = Settings.load(settingsPath)
     try writeCustom(settings)
+    // Cold-start acceleration: when settings match schema defaults and userDir/build
+    // does not yet exist, pre-seed the compiled schema & prism from sharedDir/build
+    // so librime skips recompiling on first launch (~66ms -> ~5ms).
+    let userBuildDir = userDir + "/build"
+    let userBuiltSchema = userBuildDir + "/\(Engine.schema).schema.yaml"
+    let sharedBuiltSchema = sharedDir + "/build/\(Engine.schema).schema.yaml"
+    let sharedBuiltPrism = sharedDir + "/build/\(Engine.schema).prism.bin"
+    if !fm.fileExists(atPath: userBuiltSchema),
+       Settings.rimeCustom(settings) == Settings.rimeCustom(Settings.defaults()),
+       fm.fileExists(atPath: sharedBuiltSchema),
+       fm.fileExists(atPath: sharedBuiltPrism) {
+      try? fm.createDirectory(atPath: userBuildDir, withIntermediateDirectories: true)
+      try? fm.copyItem(atPath: sharedBuiltSchema, toPath: userBuiltSchema)
+      try? fm.copyItem(atPath: sharedBuiltPrism, toPath: userBuildDir + "/\(Engine.schema).prism.bin")
+      let now = Date().addingTimeInterval(1)
+      try? fm.setAttributes([.modificationDate: now], ofItemAtPath: userBuiltSchema)
+      try? fm.setAttributes([.modificationDate: now], ofItemAtPath: userBuildDir + "/\(Engine.schema).prism.bin")
+    }
+    if upgraded {
+      try? bundleVer.write(toFile: verStampPath, atomically: true, encoding: .utf8)
+    }
   }
 
   private func writeCustom(_ s: [String: String]) throws {
@@ -74,9 +126,68 @@ final class Engine {
 
   func start() throws {
     try prepareUserDir()
+    let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.15"
+    kx_set_version(ver)
+    kx_set_min_log_level(Trace.isEnabled ? 1 : 2)
     started = kx_start(sharedDir, userDir, userDir + "/log", 0) != 0
     settingsStamp = stamp()
     loadFullShapeState()
+    registerSettingsDarwinObserver()
+    pruneOldLogs()
+  }
+
+  private func pruneOldLogs() {
+    let logDir = userDir + "/log"
+    DispatchQueue.global(qos: .utility).async {
+      let fm = FileManager.default
+      guard let names = try? fm.contentsOfDirectory(atPath: logDir) else { return }
+      let cutoff = Date().addingTimeInterval(-7 * 86400)
+      var dated: [(path: String, date: Date)] = []
+      for name in names where name.hasPrefix("rime.") && name.hasSuffix(".log") {
+        let p = logDir + "/" + name
+        if let attrs = try? fm.attributesOfItem(atPath: p),
+           let mod = attrs[.modificationDate] as? Date {
+          dated.append((p, mod))
+        }
+      }
+      dated.sort { $0.date > $1.date }
+      for (idx, item) in dated.enumerated() where idx >= 10 || item.date < cutoff {
+        try? fm.removeItem(atPath: item.path)
+      }
+    }
+  }
+
+  private func registerSettingsDarwinObserver() {
+    guard !darwinRegistered else { return }
+    darwinRegistered = true
+    let center = CFNotificationCenterGetDarwinNotifyCenter()
+    let observer = Unmanaged.passUnretained(self).toOpaque()
+    CFNotificationCenterAddObserver(
+      center, observer,
+      { _, obs, _, _, _ in
+        guard let obs = obs else { return }
+        let eng = Unmanaged<Engine>.fromOpaque(obs).takeUnretainedValue()
+        DispatchQueue.main.async { eng.reloadIfSettingsChanged() }
+      },
+      Self.settingsChangedDarwinName, nil, .deliverImmediately
+    )
+  }
+
+  private func notifySettingsChangedCrossProcess() {
+    CFNotificationCenterPostNotification(
+      CFNotificationCenterGetDarwinNotifyCenter(),
+      CFNotificationName(Self.settingsChangedDarwinName),
+      nil, nil, true
+    )
+  }
+
+  deinit {
+    if darwinRegistered {
+      CFNotificationCenterRemoveEveryObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        Unmanaged.passUnretained(self).toOpaque()
+      )
+    }
   }
 
   private func loadFullShapeState() {
@@ -105,14 +216,28 @@ final class Engine {
     }
   }
 
-  private func broadcastFullShape(_ v: Int32) {
-    for (_, sid) in sessions where kx_alive(sid) != 0 {
-      kx_set_option(sid, "full_shape", v)
+  private func broadcastFullShape(_ v: Int32, excluding origin: UInt = 0) {
+    for (_, sid) in sessions where sid != origin && kx_alive(sid) != 0 {
+      if kx_option(sid, "full_shape") != v {
+        kx_set_option(sid, "full_shape", v)
+      }
     }
     for (handle, var rt) in retryRuntime {
       rt.options[1] = v
       retryRuntime[handle] = rt
     }
+    for (handle, var rt) in parkedSessions {
+      rt.options[1] = v
+      parkedSessions[handle] = rt
+    }
+  }
+
+  /// Explicit menu/hotkey full_shape toggle that broadcasts and persists cleanly.
+  func setGlobalFullShape(_ full: Bool) {
+    let v: Int32 = full ? 1 : 0
+    globalFullShape = v
+    broadcastFullShape(v)
+    persistFullShape(v)
   }
 
   private var settingsStamp: Date?
@@ -143,6 +268,12 @@ final class Engine {
   // switches and script category under the original controller handle for retry.
   private struct IdleRuntime { var options: [Int32]; let tail: Int32; let digitTail: Int32 }
   private var retryRuntime: [UInt: IdleRuntime] = [:]
+  // Idle native sessions evicted under long-uptime LRU / memory pressure. Kept
+  // separate from retryRuntime and transparently revived on next key/activation.
+  private var parkedSessions: [UInt: IdleRuntime] = [:]
+  private var lastUsed: [UInt: TimeInterval] = [:]
+  private static let maxLiveSessions = 8
+  private static let idleEvictSeconds: TimeInterval = 60
   // App-side fallback (the host app inserts an unhandled printable key literally,
   // e.g. the fallback2 '2'): per-owner marker so clear()/blur() of a failed owner
   // keeps its latin/digit tail (half-width punctuation) instead of revoking it.
@@ -174,6 +305,9 @@ final class Engine {
     guard undrained.isEmpty,
           sessions.values.allSatisfy({ kx_has_pending($0) == 0 }) else { return }
     var runtime = retryRuntime
+    for (handle, saved) in parkedSessions {
+      runtime[handle] = saved
+    }
     for (handle, sid) in sessions {
       let tail = kx_idle_punct_tail(sid)
       let digitTail = kx_idle_digit_tail(sid)
@@ -183,6 +317,7 @@ final class Engine {
     // From here every owner is idle and drained. A failed deploy/reopen must not
     // manufacture an unknown session which would block its own explicit retry.
     retryRuntime = runtime
+    parkedSessions.removeAll()
     sessions.removeAll()
     var restored: [UInt: UInt] = [:]
     var ok = kx_redeploy() != 0
@@ -209,13 +344,22 @@ final class Engine {
   }
 
   func apply(_ s: [String: String]) throws {
+    let oldSettings = settings
+    let oldCustom = Settings.rimeCustom(oldSettings)
     try FileManager.default.createDirectory(atPath: userDir, withIntermediateDirectories: true)
     try Settings.save(s, to: settingsPath)
     settings = Settings.load(settingsPath)
     // Normalize through the same validated settings used by the UI/runtime.
     try writeCustom(settings)
     settingsStamp = stamp()
+    notifySettingsChangedCrossProcess()
     guard started else { settingsState = .savedForActivation; return }
+    // Pure shell-only settings (e.g., candidate_layout) need zero librime redeploy.
+    let newCustom = Settings.rimeCustom(settings)
+    if settingsState != .failed && !reloadPending && newCustom == oldCustom && settings != oldSettings {
+      settingsState = .applied
+      return
+    }
     // Rime's mtime resolution is seconds, so force the requested rebuild.
     let built = userDir + "/build/\(Engine.schema).schema.yaml"
     if FileManager.default.fileExists(atPath: built) { try FileManager.default.removeItem(atPath: built) }
@@ -227,21 +371,96 @@ final class Engine {
   func newSession() -> UInt {
     reloadWhenIdle()
     guard started, !nativeRebuildFailed else { return 0 }
+    evictIdleSessionsIfNeeded()
     let sid = UInt(kx_session(Self.schema))
     guard sid != 0 else { return 0 }
     nextSession += 1; sessions[nextSession] = sid
+    lastUsed[nextSession] = ProcessInfo.processInfo.systemUptime
     // A new owner starts from the schema default (half-width); adopt the global
     // width at creation so it follows the last toggle even before its first key.
     kx_set_option(sid, "full_shape", globalFullShape)
     return nextSession
   }
-  func alive(_ s: UInt) -> Bool { kx_alive(native(s)) != 0 }
-  // Ownership can outlive a failed native rebuild; it is not input readiness.
-  func ownsSession(_ s: UInt) -> Bool { alive(s) || retryRuntime[s] != nil }
+
+  /// Transparently revives a parked idle session on demand (< 1ms).
+  @discardableResult
+  private func reviveIfParked(_ s: UInt) -> Bool {
+    guard sessions[s] == nil, let saved = parkedSessions[s], started, !nativeRebuildFailed else {
+      return false
+    }
+    let sid = UInt(kx_session(Self.schema))
+    guard sid != 0 else { return false }
+    for (key, value) in zip(Self.switches, saved.options) {
+      kx_set_option(sid, key, key == "full_shape" ? globalFullShape : value)
+    }
+    _ = kx_restore_idle_punct_tail(sid, saved.tail)
+    _ = kx_restore_idle_digit_tail(sid, saved.digitTail)
+    parkedSessions.removeValue(forKey: s)
+    sessions[s] = sid
+    lastUsed[s] = ProcessInfo.processInfo.systemUptime
+    return true
+  }
+
+  private func evictIdleSessionsIfNeeded(forceAll: Bool = false, keeping active: UInt = 0) {
+    guard forceAll || sessions.count >= Self.maxLiveSessions else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    let candidates = sessions.keys
+      .filter { $0 != active && !undrained.contains($0) }
+      .sorted { (lastUsed[$0] ?? 0) < (lastUsed[$1] ?? 0) }
+    for handle in candidates {
+      if !forceAll && sessions.count < Self.maxLiveSessions { break }
+      let age = now - (lastUsed[handle] ?? 0)
+      if !forceAll && age < Self.idleEvictSeconds { break }
+      guard let sid = sessions[handle], kx_alive(sid) != 0, kx_has_pending(sid) == 0 else { continue }
+      let tail = kx_idle_punct_tail(sid)
+      let digitTail = kx_idle_digit_tail(sid)
+      guard tail >= 0, digitTail >= 0 else { continue }
+      kx_flush(sid)
+      let opts = Self.switches.map { kx_option(sid, $0) }
+      parkedSessions[handle] = IdleRuntime(options: opts, tail: tail, digitTail: digitTail)
+      kx_destroy(sid)
+      sessions.removeValue(forKey: handle)
+    }
+  }
+
+  /// Reclaims idle native Rime sessions under system memory pressure.
+  func reclaimMemory(keeping active: UInt = 0) {
+    evictIdleSessionsIfNeeded(forceAll: true, keeping: active)
+  }
+
+  func alive(_ s: UInt) -> Bool {
+    if kx_alive(native(s)) != 0 { return true }
+    if parkedSessions[s] != nil { return reviveIfParked(s) }
+    return false
+  }
+  // Ownership can outlive a failed native rebuild or idle parking; it is not input readiness.
+  func ownsSession(_ s: UInt) -> Bool { alive(s) || retryRuntime[s] != nil || parkedSessions[s] != nil }
   func destroy(_ s: UInt) {
+    if let sid = sessions[s], kx_alive(sid) != 0 { kx_flush(sid) }
     kx_destroy(native(s)); sessions.removeValue(forKey: s); retryRuntime.removeValue(forKey: s)
+    parkedSessions.removeValue(forKey: s); lastUsed.removeValue(forKey: s)
     appFallback.removeValue(forKey: s)
     undrained.remove(s); reloadWhenIdle()
+  }
+  func abort(_ s: UInt) {
+    guard alive(s) else { revokeRouting(s); return }
+    kx_abort(native(s))
+    undrained.remove(s)
+    reloadWhenIdle()
+  }
+  func flush(_ s: UInt) {
+    if let sid = sessions[s], kx_alive(sid) != 0 { kx_flush(sid) }
+  }
+  func flushAll() {
+    for sid in sessions.values where kx_alive(sid) != 0 { kx_flush(sid) }
+  }
+  func setOption(_ s: UInt, _ key: String, _ value: Bool) {
+    guard alive(s) else { return }
+    kx_set_option(native(s), key, value ? 1 : 0)
+  }
+  func hasPending(_ s: UInt) -> Bool {
+    guard let sid = sessions[s], kx_alive(sid) != 0 else { return false }
+    return kx_has_pending(sid) != 0
   }
   // Record that the host app inserted a literal character for an unhandled key
   // (fallback2 contract). The engine never saw that text, so a later clear/blur
@@ -286,6 +505,7 @@ final class Engine {
   }
   func key(_ s: UInt, _ code: Int32, _ mask: Int32) -> Bool {
     guard alive(s) else { return false }
+    lastUsed[s] = ProcessInfo.processInfo.systemUptime
     undrained.insert(s)
     let sid = native(s)
     let pre = kx_option(sid, "full_shape")
@@ -298,7 +518,7 @@ final class Engine {
     // modifier releases never flip the option, so they can never persist.
     if post != pre {
       globalFullShape = post
-      broadcastFullShape(post)
+      broadcastFullShape(post, excluding: sid)
       persistFullShape(post)
     }
     return handled

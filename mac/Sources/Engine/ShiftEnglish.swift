@@ -153,13 +153,16 @@ struct ModifierChord {
 }
 
 /// Remembers a bare Left Shift until release, so a chord or a shifted key
-/// cannot be reported to librime as a commit tap.
+/// cannot be reported to librime as a commit tap. Also caps tap duration so
+/// holding Shift while pausing to think never triggers an accidental tap.
 struct LeftShiftTracker {
   enum Step: Equatable { case idle, arm, tap, release, drop }
+  static let maxTapDuration: TimeInterval = 0.35
   private var armed = false
   private var sent = false
+  private var armedAt: TimeInterval? = nil
 
-  mutating func reset() { armed = false; sent = false }
+  mutating func reset() { armed = false; sent = false; armedAt = nil }
 
   /// `true` when blur/deactivate must send the owed Shift_L release (a key
   /// already used this Shift, so the release will not commit English).
@@ -167,37 +170,56 @@ struct LeftShiftTracker {
     let owed = sent
     armed = false
     sent = false
+    armedAt = nil
     return owed
   }
 
-  mutating func flags(keyCode: UInt16, down: Bool, bare: Bool, chordCompleted: Bool) -> Step {
+  /// Self-heal if macOS/RDP/VM dropped a Shift flagsChanged release event:
+  /// when a keyDown arrives with Shift no longer physically held, clear stale
+  /// armed/sent state and return `true` if a Shift_L release is owed to Rime.
+  mutating func healIfShiftReleased(mods: RimeKeys.Mods) -> Bool {
+    guard !mods.contains(.shift), (armed || sent) else { return false }
+    return cancel()
+  }
+
+  mutating func flags(keyCode: UInt16, down: Bool, bare: Bool, chordCompleted: Bool, timestamp: TimeInterval? = nil) -> Step {
     if chordCompleted {
       let owed = sent
       armed = false
       sent = false
+      armedAt = nil
       return owed ? .release : .drop
     }
     if keyCode == ShiftEnglish.leftShiftKeyCode && down && bare {
       armed = true
       sent = false
+      armedAt = timestamp
       return .arm
     }
     if keyCode == ShiftEnglish.leftShiftKeyCode && !down && armed && bare {
+      let start = armedAt
       armed = false
       sent = false
+      armedAt = nil
+      if let start = start, let now = timestamp, now >= start, (now - start) > Self.maxTapDuration {
+        return .drop
+      }
       return .tap
     }
     if keyCode == ShiftEnglish.leftShiftKeyCode && !down && sent {
       armed = false
       sent = false
+      armedAt = nil
       return .release
     }
     if keyCode == ShiftEnglish.leftShiftKeyCode {
       armed = false
+      armedAt = nil
       return .drop
     }
     if armed {
       armed = false
+      armedAt = nil
       return .drop
     }
     return .idle
@@ -209,6 +231,7 @@ struct LeftShiftTracker {
     let send = armed && plain
     if send { sent = true }
     armed = false
+    armedAt = nil
     return send
   }
 }

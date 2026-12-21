@@ -62,7 +62,11 @@ do {
  let a=Fixture(),b=Fixture(),cleared=Fixture();a.half();b.half();cleared.half()
  a.key(49," ",.shift);a.type("hello");a.key(36,"\r")
  b.type("vd1");b.key(49," ",.control);b.key(49," ",.control)
- cleared.key(49," ",.shift);cleared.type("hello");cleared.key(36,"\r");cleared.key(53)
+ // A's Shift+Space already broadcast wide mode. A second toggle would
+ // revert every owner to half width. Only B needs a half-width fixture.
+ b.half()
+ precondition([a,b,cleared].map { kx_option(raw($0.sid),"full_shape") } == [1,0,1])
+ cleared.type("hello");cleared.key(36,"\r");cleared.key(53)
  precondition(a.t.string=="hello" && b.t.string=="好" && cleared.t.string=="hello")
  let handles=[a.sid,b.sid,cleared.sid]
  let switches=["ascii_mode","full_shape","simplification","ascii_punct"]

@@ -23,7 +23,7 @@
 
 未支援：iPhone／iPad、Android。其他 Linux 發行版只要符合上述套件版本，多數可用，但現時只提供 `.deb`。
 
-最新版本 **v0.1.14**：[下載頁](https://github.com/Kinfxhk/kinfx-input/releases/tag/v0.1.14)
+最新版本 **v0.1.15**：[下載頁](https://github.com/Kinfxhk/kinfx-input/releases/tag/v0.1.15)
 
 ---
 
@@ -31,7 +31,7 @@
 
 ### macOS
 
-1. 下載 [`KINFX-Input-0.1.14-macOS.pkg`](https://github.com/Kinfxhk/kinfx-input/releases/download/v0.1.14/KINFX-Input-0.1.14-macOS.pkg)。
+1. 下載 [`KINFX-Input-0.1.15-macOS.pkg`](https://github.com/Kinfxhk/kinfx-input/releases/download/v0.1.15/KINFX-Input-0.1.15-macOS.pkg)。
 2. 雙擊安裝。若彈出「無法打開，因為無法驗證開發者」，請**右擊圖示 → 開啟**（未簽名、未公證）。
 3. 安裝完**登出再登入一次**。macOS 要把新輸入法交給系統，第一次一定要重登。
 4. 系統設定 → 鍵盤 → 文字輸入 → 輸入法 → 編輯 → `+` → 中文（繁體）→「**KINFX 速成中英混打**」。
@@ -40,7 +40,7 @@
 
 ### Windows
 
-1. 下載 [`KINFX-Input-0.1.14-Windows-x64.exe`](https://github.com/Kinfxhk/kinfx-input/releases/download/v0.1.14/KINFX-Input-0.1.14-Windows-x64.exe)。
+1. 下載 [`KINFX-Input-0.1.15-Windows-x64.exe`](https://github.com/Kinfxhk/kinfx-input/releases/download/v0.1.15/KINFX-Input-0.1.15-Windows-x64.exe)。
 2. **右擊 → 以系統管理員身分執行**（安裝輸入法要寫系統登錄）。
 3. 完成後按 `Win + Space`，或撳工作列右下角輸入法圖示，揀「**KINFX Input**」。
 4. 首次執行可能出 SmartScreen：更多資訊 → 仍要執行。
@@ -50,7 +50,7 @@
 ### Linux（amd64）
 
 ```sh
-sudo apt install ./kinfx-input_0.1.14_amd64.deb
+sudo apt install ./kinfx-input_0.1.15_amd64.deb
 ibus restart
 ```
 
@@ -268,11 +268,11 @@ ibus restart
 
 | 平台 | 系統 API | 狀態 |
 | --- | --- | --- |
-| macOS | Input Method Kit | 已推出 |
-| Windows | TSF | 已推出 |
-| Linux | IBus（amd64） | 已推出 |
-| iPad／iOS | Keyboard Extension | 未推出 |
-| Android | IME | 未推出 |
+| macOS | Input Method Kit | 已推出（免費開源） |
+| Windows | TSF | 已推出（免費開源） |
+| Linux | IBus（amd64） | 已推出（免費開源） |
+| Android | IME | 測試版（[Release APK](https://github.com/Kinfxhk/kinfx-input/releases/tag/mobile-v0.1.12)） |
+| iPad／iOS | Keyboard Extension | App Store 版 |
 
 ---
 

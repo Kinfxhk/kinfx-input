@@ -49,10 +49,10 @@ for display in ["letters", "radicals"] {
       var out = ""
       if state == "LiteralEnglish" {
         check(engine.key(session, 0x20, RimeKeys.control), "\(display) Control+Space enters literal English")
-        check(!engine.key(session, 0x68, 0), "\(display) English letter passes through to app")
+        check(engine.key(session, 0x68, 0), "\(display) English letter commits half-width ASCII")
         out += engine.takeCommit(session) ?? ""
         out += seed("ello", session)
-        check(out.isEmpty && raw(session).isEmpty, "\(display) literal English creates no Rime composition/commit")
+        check(out == "hello" && raw(session).isEmpty, "\(display) literal English commits ASCII with no composition")
       } else {
         out = seed(keys, session)
       }

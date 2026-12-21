@@ -1,0 +1,150 @@
+name: KINFXInput
+options:
+  bundleIdPrefix: hk.kinfx.inputmethod
+  developmentLanguage: zh-Hant-HK
+  deploymentTarget:
+    macOS: "13.0"
+configs:
+  Debug: debug
+  Release: release
+  Direct: release
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.15"
+    CURRENT_PROJECT_VERSION: "15"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    ARCHS: "arm64 x86_64"
+    ONLY_ACTIVE_ARCH: NO
+    CODE_SIGN_STYLE: Automatic
+    COMBINE_HIDPI_IMAGES: YES
+    ENABLE_APP_SANDBOX: YES
+  configs:
+    Debug:
+      ONLY_ACTIVE_ARCH: YES
+      ENABLE_APP_SANDBOX: NO
+      CODE_SIGN_ENTITLEMENTS: Resources/KINFXInput-dev.entitlements
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+    Release:
+      CODE_SIGN_ENTITLEMENTS: Resources/KINFXInput-store.entitlements
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: KINFX_STORE
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: wholemodule
+    Direct:
+      CODE_SIGN_ENTITLEMENTS: Resources/KINFXInput-direct.entitlements
+      ENABLE_HARDENED_RUNTIME: YES
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: wholemodule
+schemes:
+  KINFXInput:
+    build:
+      targets:
+        KINFXInput: all
+    archive:
+      config: Release
+  KINFXInput-Direct:
+    build:
+      targets:
+        KINFXInput: all
+    archive:
+      config: Direct
+targets:
+  KINFXInput:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/Engine
+      - path: Sources/App
+      - path: Sources/Shim/kx_shim.c
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Resources/Assets.xcassets
+        buildPhase: resources
+      - path: Resources/Base.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: Resources/en.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: Resources/zh-Hans.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: Resources/zh-Hant.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: Resources/zh-Hant-HK.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: Resources/zh_HK.lproj/InfoPlist.strings
+        buildPhase: resources
+      - path: Resources/zh_TW.lproj/InfoPlist.strings
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: KINFX Input
+        EXECUTABLE_NAME: KINFXInput
+        PRODUCT_BUNDLE_IDENTIFIER: hk.kinfx.inputmethod.KINFXInput
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Shim/kx_shim.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/build/rime/dist/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/build/rime/dist/lib"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lrime"
+          - "-framework"
+          - "InputMethodKit"
+          - "-framework"
+          - "Cocoa"
+          - "-framework"
+          - "Carbon"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+    preBuildScripts:
+      - name: Prepare Rime & Prebuilt Data
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          if [[ ! -f "$PROJECT_DIR/build/rime/dist/lib/librime.1.dylib" || ! -f "$PROJECT_DIR/build/data/build/kinfx_quick.table.bin" ]]; then
+            bash "$PROJECT_DIR/build.sh" xcode-prepare
+          fi
+    postBuildScripts:
+      - name: Embed Rime Frameworks, Data, Licenses & App Metadata
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          APP="${TARGET_BUILD_DIR}/${WRAPPER_NAME}"
+          RES="${APP}/Contents/Resources"
+          FW="${APP}/Contents/Frameworks"
+          mkdir -p "${FW}/rime-plugins" "${RES}/Licenses"
+          cp -L "${PROJECT_DIR}/build/rime/dist/lib/librime.1.dylib" "${FW}/librime.1.dylib"
+          cp "${PROJECT_DIR}/build/rime/dist/lib/rime-plugins/librime-lua.dylib" "${FW}/rime-plugins/librime-lua.dylib"
+          rm -rf "${RES}/data"
+          cp -R "${PROJECT_DIR}/build/data" "${RES}/data"
+          cp "${PROJECT_DIR}/../engine/licenses/"*.txt "${RES}/Licenses/"
+          swift "${PROJECT_DIR}/tools/make-icon.swift" "${RES}/KINFX.tiff"
+          FLAVOR="direct"
+          if [[ "${CONFIGURATION}" == "Release" ]]; then FLAVOR="store"; fi
+          python3 - "${PROJECT_DIR}/../app-info.json" "${RES}/app-info.json" "${FLAVOR}" <<'EOF'
+          import json, sys
+          src, dst, flavor = sys.argv[1], sys.argv[2], sys.argv[3]
+          data = json.load(open(src, encoding="utf-8"))
+          if data.get("help_mac"):
+              data["help"] = data["help_mac"]
+          data.pop("help_mac", None)
+          if flavor == "store":
+              data.pop("donate_url", None)
+              data.pop("donate_links", None)
+          with open(dst, "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          EOF
+          xattr -cr "${APP}"
+          if [[ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" && "${CODE_SIGNING_ALLOWED:-NO}" == "YES" ]]; then
+            SIGN_OPTS=(--force --timestamp --sign "${EXPANDED_CODE_SIGN_IDENTITY}")
+            if [[ "${ENABLE_HARDENED_RUNTIME:-NO}" == "YES" ]]; then
+              SIGN_OPTS+=(--options runtime)
+            fi
+            codesign "${SIGN_OPTS[@]}" "${FW}/rime-plugins/librime-lua.dylib"
+            codesign "${SIGN_OPTS[@]}" "${FW}/librime.1.dylib"
+          fi

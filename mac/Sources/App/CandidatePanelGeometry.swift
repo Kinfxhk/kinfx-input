@@ -32,17 +32,19 @@ enum CandidatePanelGeometry {
     return best
   }
 
-  static func frame(caret: CGRect, size: CGSize, screen: CGRect) -> CGRect? {
+  static func frame(caret: CGRect, size: CGSize, screen: CGRect, preferAbove: Bool? = nil) -> CGRect? {
     guard finite(caret), finite(screen), size.width.isFinite, size.height.isFinite,
           size.width > 0, size.height > 0,
           size.width <= screen.width, size.height <= screen.height else { return nil }
     let x = min(max(caret.minX, screen.minX), screen.maxX - size.width)
     let y = min(max(caret.minY, screen.minY), screen.maxY - size.height)
-    // Prefer below then above, without ever clamping a window back onto the line.
-    let origins = [CGPoint(x: x, y: floor(caret.minY - gap) - size.height),
-                   CGPoint(x: x, y: ceil(caret.maxY + gap)),
-                   CGPoint(x: ceil(caret.maxX + gap), y: y),
-                   CGPoint(x: floor(caret.minX - gap) - size.width, y: y)]
+    // Prefer below then above (or keep locked above side across page turns to prevent
+    // vertical jitter), without ever clamping a window back onto the active line.
+    let below = CGPoint(x: x, y: floor(caret.minY - gap) - size.height)
+    let above = CGPoint(x: x, y: ceil(caret.maxY + gap))
+    let origins = (preferAbove == true)
+      ? [above, below, CGPoint(x: ceil(caret.maxX + gap), y: y), CGPoint(x: floor(caret.minX - gap) - size.width, y: y)]
+      : [below, above, CGPoint(x: ceil(caret.maxX + gap), y: y), CGPoint(x: floor(caret.minX - gap) - size.width, y: y)]
     let exclusion = caret.insetBy(dx: -gap, dy: -gap)
     // Strict separation avoids treating floating-point edge contact as overlap.
     return origins.map { CGRect(origin: $0, size: size) }.first { panel in

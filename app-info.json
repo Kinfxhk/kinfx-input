@@ -1,7 +1,8 @@
 {
   "name": "KINFX Input",
-  "version": "0.1.14",
-  "about": "KINFX Input 是獨立的速成中英混打輸入法。引擎為 librime 與 KINFX 速成詞庫，已封入程式內，毋須另裝小狼毫、鼠鬚管或 Fcitx 方案。",
+  "version": "0.1.15",
+  "build": 15,
+  "about": "KINFX Input 是獨立的速成中英混打輸入法。引擎為 librime 與 KINFX 速成詞庫，已封入程式內，100% 本機離線運作，毋須連網或另裝其他框架。",
   "help": [
     "啟用：在系統的輸入法選單選「KINFX Input」。",
     "速成：輸入兩個字母後按數字選字，例如 vd1 輸入「好」。",
@@ -11,6 +12,15 @@
     "Enter 上屏，Esc 清除。",
     "設定：在「設定」視窗修改，改動即時生效，毋須編輯任何檔案。"
   ],
+  "help_mac": [
+    "啟用：於「系統設定 → 鍵盤 → 輸入方式」加入並選用「KINFX 速成中英混打」。",
+    "正統速成：輸入 1–2 個倉頡字母後按數字鍵 1–9 選字，例如 vd1 輸入「好」。",
+    "空白鍵：有候選或聯想詞時向下翻頁；無候選時輸入半形空格。",
+    "中英混打：直接輸入英文詞按空白或 Enter 上屏；輕按左 Shift 可將已打字母轉為英文。",
+    "標點與符號：預設半形標點；按 Shift+空白 切換全形中文標點；輸入 zx 可快速選取常用符號。",
+    "Enter 確認上屏，Esc 清除編碼，Caps Lock 鎖定英文輸入。",
+    "設定：點擊選單列「速」圖示開啟「設定」，改動即時生效，全部運算均於本機離線執行。"
+  ],
   "donate_url": "https://buymeacoffee.com/kinfxhk",
   "donate_links": [
     {
@@ -18,5 +28,5 @@
       "url": "https://buymeacoffee.com/kinfxhk"
     }
   ],
-  "license": "MIT（引擎 librime 為 BSD-3-Clause）"
+  "license": "KINFX 原始碼：MIT｜引擎 librime：BSD-3-Clause｜詞庫與碼表含 rime-cantonese（CC BY 4.0）、SCOWL（Kevin Atkinson）、rime-quick／rime-cangjie／rime-essay（LGPL-3.0）及 Wikidata（CC0 1.0）。"
 }

@@ -20,8 +20,6 @@
 local kAccepted = 1
 local kNoop = 2
 
-local rearming = false
-
 local function config_bool(config, path, default)
   local v = config:get_bool(path)
   if v == nil then
@@ -146,10 +144,10 @@ local function close_assoc(env, ctx)
   if comp and not comp:empty() then
     local seg = comp:back()
     if seg and seg:has_tag("kinfx_assoc") then
-      local prev = rearming
-      rearming = true
+      local prev = env and env.rearming or false
+      if env then env.rearming = true end
       pcall(function() comp:pop_back() end)
-      rearming = prev
+      if env then env.rearming = prev end
     end
   end
 end
@@ -170,16 +168,18 @@ local function open_assoc(env, ctx, ch)
   end
   local seg = Segment(0, 0)
   seg.tags = Set({ "kinfx_assoc", "placeholder" })
-  rearming = true
-  comp:push_back(seg)
-  ctx:set_property("kinfx_assoc_code", code)
-  ctx:set_property("kinfx_assoc_rearm", "1")
-  -- Fire update_notifier to re-translate the placeholder. refresh_non_confirmed
-  -- would CLEAR the composition (dropping the segment); setting caret_pos
-  -- re-fires the update notifier without clearing.
-  ctx.caret_pos = 0
-  rearming = false
-  return true
+  env.rearming = true
+  local ok = pcall(function()
+    comp:push_back(seg)
+    ctx:set_property("kinfx_assoc_code", code)
+    ctx:set_property("kinfx_assoc_rearm", "1")
+    -- Fire update_notifier to re-translate the placeholder. refresh_non_confirmed
+    -- would CLEAR the composition (dropping the segment); setting caret_pos
+    -- re-fires the update notifier without clearing.
+    ctx.caret_pos = 0
+  end)
+  env.rearming = false
+  return ok
 end
 
 -- ---------------------------------------------------------------- translator
@@ -266,7 +266,7 @@ local function processor_init(env)
       open_assoc(env, ctx, ch)
       return
     end
-    if rearming then
+    if env.rearming then
       return
     end
     local code = ctx:get_property("kinfx_assoc_code") or ""
@@ -284,17 +284,23 @@ local function processor_init(env)
       return
     end
     ctx:set_property("kinfx_assoc_rearm", "")
-    rearming = true
-    local seg = Segment(0, 0)
-    seg.tags = Set({ "kinfx_assoc", "placeholder" })
-    comp:push_back(seg)
-    ctx.caret_pos = 0
-    rearming = false
+    env.rearming = true
+    pcall(function()
+      local seg = Segment(0, 0)
+      seg.tags = Set({ "kinfx_assoc", "placeholder" })
+      comp:push_back(seg)
+      ctx.caret_pos = 0
+    end)
+    env.rearming = false
   end)
   env.option_conn = env.engine.context.option_update_notifier:connect(function(ctx, name)
     if name == "ascii_mode" then
       env.clicked_char = nil
       close_assoc(env, ctx)
+    elseif name == "full_shape" and assoc_active(ctx) and (ctx:get_property("kinfx_assoc_code") or "") ~= "" then
+      -- Width toggle refreshes unconfirmed segments; allow the active association
+      -- placeholder to survive repeated Shift+Space round-trips.
+      ctx:set_property("kinfx_assoc_rearm", "1")
     end
   end, 0)
 end
@@ -395,13 +401,27 @@ local function handle_assoc(env, ctx, key, repr)
     return kAccepted
   end
 
-  -- Esc / BackSpace close without deleting. A Left Shift tap closes
-  -- it too (english_mix, before ascii_composer); a Shift press alone must not,
-  -- or Shift+digit could never pick.
-  if repr == "Escape" or repr == "BackSpace" then
+  -- Esc closes the association list without touching text.
+  if repr == "Escape" then
     env.assoc_navigated = false
     close_assoc(env, ctx)
     return kAccepted
+  end
+  -- BackSpace: if the user hasn't explicitly browsed the association list,
+  -- close it and let BackSpace immediately delete the mistyped character
+  -- (one-press touch-typing fix instead of requiring two BackSpaces).
+  if repr == "BackSpace" then
+    local browsed = env.assoc_navigated
+    env.assoc_navigated = false
+    close_assoc(env, ctx)
+    return browsed and kAccepted or kNoop
+  end
+  -- Tab / Shift+Tab: close the association list and pass through to the app
+  -- so spreadsheet cells, forms, and autocomplete never get blocked.
+  if repr == "Tab" or repr == "Shift+Tab" or repr == "ISO_Left_Tab" then
+    env.assoc_navigated = false
+    close_assoc(env, ctx)
+    return kNoop
   end
   -- Cyclic paging for association candidates: schema sets menu/page_down_cycle
   -- false so normal Quick codes wrap through win_quick's hot page, while

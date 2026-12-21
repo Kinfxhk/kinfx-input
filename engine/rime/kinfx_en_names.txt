@@ -384,7 +384,7 @@ SVG	svg
 OAuth	oauth
 PowerShell	powershell
 Unix	unix
-Git	git
+git	git
 # Code keywords and identifiers (lowercase).
 const	const
 func	func
@@ -619,3 +619,28 @@ base64	base64
 Win11	win11
 HTTP2	http2
 python3	python3
+# HK finance / dev / hardware everyday acronyms
+HKD	hkd
+USD	usd
+CNY	cny
+JPY	jpy
+EUR	eur
+GBP	gbp
+FPS	fps
+TSX	tsx
+JSX	jsx
+BTC	btc
+ETH	eth
+ETF	etf
+IPO	ipo
+NAS	nas
+SMB	smb
+NFS	nfs
+OLED	oled
+HDR	hdr
+HEVC	hevc
+MLX	mlx
+CUDA	cuda
+ROCm	rocm
+LoRA	lora
+RAG	rag

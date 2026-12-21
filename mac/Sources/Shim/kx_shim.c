@@ -9,23 +9,58 @@
 
 static RimeApi *api = NULL;
 static char *schema_source = NULL;
+static char *saved_shared_dir = NULL;
+static char *saved_user_dir = NULL;
+static char *saved_log_dir = NULL;
+static char *saved_version = NULL;
+static int configured_min_log_level = 2;  // ERROR only by default; avoids log bloat
+
+void kx_set_version(const char *version) {
+  if (!version || !*version || api) return;
+  char *copy = strdup(version);
+  if (!copy) return;
+  free(saved_version);
+  saved_version = copy;
+}
+
+void kx_set_min_log_level(int level) {
+  if (api) return;
+  if (level < 0) level = 0;
+  if (level > 3) level = 3;
+  configured_min_log_level = level;
+}
 
 int kx_start(const char *shared_dir, const char *user_dir, const char *log_dir, int full_check) {
   if (api) return 1;  // setup() may run only once per process (glog)
+  if (!shared_dir || !user_dir || !log_dir) return 0;
   size_t n = strlen(shared_dir) + 32;
-  schema_source = malloc(n);
-  snprintf(schema_source, n, "%s/kinfx_quick.schema.yaml", shared_dir);
+  char *src = malloc(n);
+  char *sdir = strdup(shared_dir);
+  char *udir = strdup(user_dir);
+  char *ldir = strdup(log_dir);
+  if (!src || !sdir || !udir || !ldir) {
+    free(src); free(sdir); free(udir); free(ldir);
+    return 0;
+  }
+  snprintf(src, n, "%s/kinfx_quick.schema.yaml", shared_dir);
   api = rime_get_api();
-  if (!api) return 0;
+  if (!api) {
+    free(src); free(sdir); free(udir); free(ldir);
+    return 0;
+  }
+  schema_source = src;
+  saved_shared_dir = sdir;
+  saved_user_dir = udir;
+  saved_log_dir = ldir;
   RIME_STRUCT(RimeTraits, t);
-  t.shared_data_dir = shared_dir;
-  t.user_data_dir = user_dir;
+  t.shared_data_dir = saved_shared_dir;
+  t.user_data_dir = saved_user_dir;
   t.distribution_name = "KINFX Input";
   t.distribution_code_name = "kinfx-input";
-  t.distribution_version = "0.1.5";
+  t.distribution_version = saved_version ? saved_version : "0.1.15";
   t.app_name = "rime.kinfx-input";
-  t.min_log_level = 1;
-  t.log_dir = log_dir;
+  t.min_log_level = configured_min_log_level;
+  t.log_dir = saved_log_dir;
   api->setup(&t);
   api->initialize(NULL);
   if (api->start_maintenance(full_check)) api->join_maintenance_thread();
@@ -72,6 +107,22 @@ uintptr_t kx_session(const char *schema) {
 int kx_alive(uintptr_t s) { return api && s && api->find_session((RimeSessionId)s); }
 void kx_destroy(uintptr_t s) { if (api && s) api->destroy_session((RimeSessionId)s); }
 void kx_clear(uintptr_t s) { if (api && s) api->clear_composition((RimeSessionId)s); }
+void kx_abort(uintptr_t s) {
+  if (!kx_alive(s)) return;
+  api->set_property((RimeSessionId)s, "kinfx_abort", "1");
+  api->set_property((RimeSessionId)s, "kinfx_assoc_code", "");
+  api->set_property((RimeSessionId)s, "kinfx_assoc_rearm", "");
+  api->clear_composition((RimeSessionId)s);
+  api->set_property((RimeSessionId)s, "kinfx_abort", "");
+  // Drain any stray commit so an aborted shortcut never leaks text later.
+  RIME_STRUCT(RimeCommit, c);
+  if (api->get_commit((RimeSessionId)s, &c)) api->free_commit(&c);
+}
+void kx_flush(uintptr_t s) {
+  if (!kx_alive(s)) return;
+  api->set_property((RimeSessionId)s, "kinfx_flush_history", "1");
+  api->set_property((RimeSessionId)s, "kinfx_flush_history", "");
+}
 int kx_key(uintptr_t s, int keycode, int mask) {
   return api ? api->process_key((RimeSessionId)s, keycode, mask) : 0;
 }
@@ -170,31 +221,36 @@ void kx_set_option(uintptr_t s, const char *key, int value) {
   if (kx_alive(s)) api->set_option(s, key, value);
 }
 
-char *kx_property(uintptr_t s, const char *key) {
-  char buf[4096];
-  if (!api || !api->get_property((RimeSessionId)s, key, buf, sizeof buf)) return NULL;
-  return strdup(buf);
-}
-
-static void append(char **buf, size_t *len, size_t *cap, const char *s) {
-  size_t n = s ? strlen(s) : 0;
-  if (*len + n + 1 > *cap) {
-    while (*len + n + 1 > *cap) *cap *= 2;
-    *buf = realloc(*buf, *cap);
-  }
-  if (n) memcpy(*buf + *len, s, n);
-  *len += n;
-  (*buf)[*len] = 0;
-}
-
-// Display v1 is optional and bounded, not blur/commit text. RimeGetProperty
-// uses strncpy without a length query or a guaranteed terminator. Reject a
-// full buffer, including a provider truncating with a final NUL: never strdup
-// a potentially truncated value or use kx_property's legacy 4KB path here.
 static int bounded_property(uintptr_t s, const char *key, char *buf, size_t cap) {
   memset(buf, 0xff, cap);
   return api->get_property((RimeSessionId)s, key, buf, cap) &&
          memchr(buf, 0, cap - 1) != NULL;
+}
+
+char *kx_property(uintptr_t s, const char *key) {
+  char buf[4096];
+  if (!api || !s || !key || !bounded_property(s, key, buf, sizeof buf)) return NULL;
+  return strdup(buf);
+}
+
+static int append(char **buf, size_t *len, size_t *cap, const char *s) {
+  if (!*buf) return 0;
+  size_t n = s ? strlen(s) : 0;
+  if (*len + n + 1 > *cap) {
+    size_t new_cap = *cap;
+    while (*len + n + 1 > new_cap) {
+      if (new_cap > SIZE_MAX / 2) { free(*buf); *buf = NULL; return 0; }
+      new_cap *= 2;
+    }
+    char *next = realloc(*buf, new_cap);
+    if (!next) { free(*buf); *buf = NULL; return 0; }
+    *buf = next;
+    *cap = new_cap;
+  }
+  if (n) memcpy(*buf + *len, s, n);
+  *len += n;
+  (*buf)[*len] = 0;
+  return 1;
 }
 
 static int decimal(const char *text, size_t *out) {
@@ -256,27 +312,41 @@ static const char *display_snapshot(uintptr_t s, char *buf, size_t cap, int *cur
 // Fields joined by 0x1f: preedit, cursor (bytes), page_size, page_no, is_last,
 // highlighted, then one field per candidate as text 0x1e comment.
 char *kx_context(uintptr_t s) {
-  if (!api) return NULL;
+  if (!api || !s) return NULL;
   RIME_STRUCT(RimeContext, ctx);
   if (!api->get_context((RimeSessionId)s, &ctx)) return NULL;
-  size_t len = 0, cap = 256;
-  char *buf = malloc(cap);
-  buf[0] = 0;
-  char num[64];
   char display[8192];
   int cursor = ctx.composition.cursor_pos;
   const char *preedit = display_snapshot(s, display, sizeof display, &cursor);
-  append(&buf, &len, &cap, preedit ? preedit : ctx.composition.preedit);
+  const char *effective_preedit = preedit ? preedit : ctx.composition.preedit;
+  // Idle fast path: no preedit and no candidates -> zero heap allocation.
+  if ((!effective_preedit || !*effective_preedit) && ctx.menu.num_candidates == 0) {
+    api->free_context(&ctx);
+    return NULL;
+  }
+  size_t len = 0, cap = 256;
+  char *buf = malloc(cap);
+  if (!buf) {
+    api->free_context(&ctx);
+    return NULL;
+  }
+  buf[0] = 0;
+  char num[64];
+  if (!append(&buf, &len, &cap, effective_preedit)) goto oom;
   snprintf(num, sizeof num, "\x1f%d\x1f%d\x1f%d\x1f%d\x1f%d", cursor,
            ctx.menu.page_size, ctx.menu.page_no, ctx.menu.is_last_page,
            ctx.menu.highlighted_candidate_index);
-  append(&buf, &len, &cap, num);
+  if (!append(&buf, &len, &cap, num)) goto oom;
   for (int i = 0; i < ctx.menu.num_candidates; i++) {
-    append(&buf, &len, &cap, "\x1f");
-    append(&buf, &len, &cap, ctx.menu.candidates[i].text);
-    append(&buf, &len, &cap, "\x1e");
-    append(&buf, &len, &cap, ctx.menu.candidates[i].comment);
+    if (!append(&buf, &len, &cap, "\x1f") ||
+        !append(&buf, &len, &cap, ctx.menu.candidates[i].text) ||
+        !append(&buf, &len, &cap, "\x1e") ||
+        !append(&buf, &len, &cap, ctx.menu.candidates[i].comment)) goto oom;
   }
   api->free_context(&ctx);
   return buf;
+oom:
+  api->free_context(&ctx);
+  free(buf);
+  return NULL;
 }

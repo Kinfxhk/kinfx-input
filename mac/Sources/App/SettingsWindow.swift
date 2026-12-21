@@ -1,7 +1,7 @@
 import Cocoa
 
 // The only place a user changes anything. Each row is one entry of Settings.specs.
-final class SettingsWindow: NSWindow {
+final class SettingsWindow: NSWindow, NSWindowDelegate {
   private let engine: Engine
   private var popups: [String: NSPopUpButton] = [:]
   private var settingsObserver: NSObjectProtocol?
@@ -13,6 +13,7 @@ final class SettingsWindow: NSWindow {
                styleMask: [.titled, .closable], backing: .buffered, defer: false)
     title = "KINFX Input 設定"
     isReleasedWhenClosed = false
+    delegate = self
 
     let current = Settings.load(engine.settingsPath)
     let grid = NSGridView()
@@ -40,11 +41,14 @@ final class SettingsWindow: NSWindow {
       guard let self = self, (note.object as? Engine) === self.engine else { return }
       self.refreshStatus()
     }
-    let buttons = NSStackView(views: [
+    var buttonViews: [NSView] = [
       NSButton(title: "說明", target: self, action: #selector(help)),
       NSButton(title: "關於", target: self, action: #selector(about)),
-      NSButton(title: "支持", target: self, action: #selector(donate)),
-    ])
+    ]
+    #if !KINFX_STORE
+    buttonViews.append(NSButton(title: "支持", target: self, action: #selector(donate)))
+    #endif
+    let buttons = NSStackView(views: buttonViews)
     buttons.spacing = 8
     let stack = NSStackView(views: [grid, status, buttons])
     stack.orientation = .vertical
@@ -58,6 +62,13 @@ final class SettingsWindow: NSWindow {
 
   deinit { if let observer = settingsObserver { NotificationCenter.default.removeObserver(observer) } }
 
+  func windowWillClose(_ notification: Notification) {
+    // Return focus smoothly to the user's typing app when closing Settings from the IMK server.
+    if NSApp.activationPolicy() != .prohibited {
+      NSApp.hide(nil)
+    }
+  }
+
   private func refreshStatus() {
     switch engine.settingsState {
     case .unchanged: status.stringValue = "變更會儲存；輸入中的文字完成後套用。"
@@ -70,7 +81,9 @@ final class SettingsWindow: NSWindow {
 
   @objc private func help() { AppInfo.showHelp() }
   @objc private func about() { AppInfo.showAbout() }
+  #if !KINFX_STORE
   @objc private func donate() { AppInfo.openDonate() }
+  #endif
 
   @objc private func changed(_ sender: NSPopUpButton) {
     var s: [String: String] = [:]

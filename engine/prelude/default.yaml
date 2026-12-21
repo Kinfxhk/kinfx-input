@@ -40,22 +40,14 @@ punctuator:
 key_binder:
   bindings:
     __patch:
-      - key_bindings:/emacs_editing
+      # emacs_editing dropped: Ctrl+A/E/B/F/P/N/D/K/H/G/Y/V and Alt+V must belong to macOS/Terminal/apps.
+      # paging_with_comma_period dropped: ',' and '.' commit+punctuate, never hijack paging.
       - key_bindings:/paging_with_minus_equal
-      - key_bindings:/paging_with_comma_period
       - key_bindings:/kinfx_mode_switch
       # numbered_mode_switch dropped: Control+Shift+1..5 collide with app shortcuts
 
-selector:
-  __patch:
-    bindings:
-      __include: key_bindings:/rotate_candidate_with_tab
-    linear/bindings:
-      __include: key_bindings:/rotate_candidate_with_tab
-    vertical/bindings:
-      __include: key_bindings:/rotate_candidate_with_tab
-    vertical/linear/bindings:
-      __include: key_bindings:/rotate_candidate_with_tab
+# Tab / Shift+Tab are intentionally not bound in selector so forms, spreadsheets,
+# terminals, and IDE autocomplete never lose Tab while typing.
 
 recognizer:
   patterns:

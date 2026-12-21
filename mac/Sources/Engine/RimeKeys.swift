@@ -28,12 +28,19 @@ enum RimeKeys {
     return r
   }
 
-  // kVK_* virtual key codes that are not characters.
+  // kVK_* virtual key codes that are not ordinary ASCII characters, plus full
+  // Numpad mapping (KP_0..KP_9, KP_Enter) for full-size Mac keyboards.
   static let special: [UInt16: Int32] = [
-    36: 0xff0d, 76: 0xff0d, 48: 0xff09, 49: 0x20, 51: 0xff08, 117: 0xffff, 53: 0xff1b,
+    36: 0xff0d, 76: 0xff8d, 48: 0xff09, 49: 0x20, 51: 0xff08, 117: 0xffff, 53: 0xff1b,
     123: 0xff51, 124: 0xff53, 125: 0xff54, 126: 0xff52,
     115: 0xff50, 119: 0xff57, 116: 0xff55, 121: 0xff56,
+    82: 0xffb0, 83: 0xffb1, 84: 0xffb2, 85: 0xffb3, 86: 0xffb4,
+    87: 0xffb5, 88: 0xffb6, 89: 0xffb7, 91: 0xffb8, 92: 0xffb9,
   ]
+
+  // Numpad arithmetic/decimal keys bypass Rime when idle so full-size keyboards
+  // always type crisp half-width ASCII operators in spreadsheets and calculators.
+  static let numpadOperators: Set<UInt16> = [65, 67, 69, 75, 78, 81]
 
   static let modifierKeys: [UInt16: (Int32, Mods)] = [
     56: (0xffe1, .shift), 60: (0xffe2, .shift),
