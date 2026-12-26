@@ -358,10 +358,34 @@ bool RestoreHotkeys() {
   }
   return any && ok;
 }
+static std::string BundleVersion() {
+  std::string json = ReadAll(InstallDir() + L"\\app-info.json");
+  static const std::regex re("\"version\"\\s*:\\s*\"([^\"]+)\"");
+  std::smatch m;
+  return std::regex_search(json, m, re) ? m[1].str() : "";
+}
+static void PurgeBuildDir(const std::wstring &buildDir) {
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((buildDir + L"\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+      DeleteFileW((buildDir + L"\\" + fd.cFileName).c_str());
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
 static void PrepareUserDir() {
   std::wstring u = UserDir(), shared = InstallDir() + L"\\data";
   CreateDirectoryW(u.c_str(), nullptr);
   CreateDirectoryW((u + L"\\log").c_str(), nullptr);
+  // Purge stale compiled userDir\build artifacts on package upgrade.
+  std::string ver = BundleVersion();
+  std::wstring stamp = u + L"\\.bundle-version";
+  if (!ver.empty() && ReadAll(stamp) != ver) {
+    PurgeBuildDir(u + L"\\build");
+    WriteIfChanged(stamp, ver);
+  }
   // The Lua scripts read their word lists from the user dir; keep it equal to the install.
   for (auto n : {L"kinfx_capture.txt", L"kinfx_en_unsafe.txt", L"kinfx_en_names.txt"})
     WriteIfChanged(u + L"\\" + n, ReadAll(shared + L"\\" + n));

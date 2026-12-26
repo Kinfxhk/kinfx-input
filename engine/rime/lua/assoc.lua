@@ -83,11 +83,29 @@ local function utf8_count(s)
   return n
 end
 
+local function decode_first_cp(ch)
+  local b1 = ch:byte(1)
+  if not b1 then return 0 end
+  if b1 < 0x80 then
+    return b1
+  elseif b1 < 0xE0 then
+    return ((b1 - 0xC0) * 0x40) + ((ch:byte(2) or 0x80) - 0x80)
+  elseif b1 < 0xF0 then
+    return ((b1 - 0xE0) * 0x1000) + (((ch:byte(2) or 0x80) - 0x80) * 0x40) + ((ch:byte(3) or 0x80) - 0x80)
+  else
+    return ((b1 - 0xF0) * 0x40000) + (((ch:byte(2) or 0x80) - 0x80) * 0x1000)
+      + (((ch:byte(3) or 0x80) - 0x80) * 0x40) + ((ch:byte(4) or 0x80) - 0x80)
+  end
+end
+
 local function is_single_cjk(s)
   if not s or s == "" then
     return false
   end
-  return utf8_count(s) == 1
+  if utf8_count(s) ~= 1 then
+    return false
+  end
+  return decode_first_cp(s) >= 0x3400
 end
 
 local function page_size_of(env)
@@ -339,7 +357,11 @@ local function handle_pick(env, ctx, repr)
   local start = page_start_of(seg, ps)
   local index = start
   if digit then
-    index = start + tonumber(digit) - 1
+    local dnum = tonumber(digit)
+    if not dnum or dnum > ps then
+      return kNoop
+    end
+    index = start + dnum - 1
   else
     index = seg.selected_index or start
     if index < start then
@@ -373,23 +395,41 @@ local function shift_slot(key, repr)
   if d then
     return d
   end
-  -- Shift+9 as keycode 9 / KP_9 (paren_pick). parenleft is already in SHIFT_DIGIT.
-  if key:shift() and (key.keycode == 0x39 or key.keycode == 0xffb9 or key.keycode == 0x28) then
-    return 9
+  if key:shift() then
+    local kc = key.keycode
+    if kc >= 0x31 and kc <= 0x39 then
+      return kc - 0x30
+    end
+    if kc >= 0xffb1 and kc <= 0xffb9 then
+      return kc - 0xffb0
+    end
+    if kc == 0x28 then
+      return 9
+    end
   end
   return nil
 end
+
+local ASSOC_CLOSE_PASS = {
+  Home = true, End = true, Delete = true, Insert = true,
+  KP_Add = true, KP_Subtract = true, KP_Multiply = true,
+  KP_Divide = true, KP_Decimal = true,
+}
 
 local function handle_assoc(env, ctx, key, repr)
   local seg = ctx.composition:back()
   local ps = page_size_of(env)
 
   -- Shift+digit picks the suffix, including slot 9 when paren_pick lets Shift+9
-  -- through (english_mix otherwise types （). Weasel may send the shifted
-  -- keysym with or without the Shift modifier.
+  -- through (english_mix otherwise types （). Respect page_size and short pages:
+  -- out-of-range symbols close association and pass through instead of eating input.
   local d = shift_slot(key, repr)
   if d then
     local start = page_start_of(seg, ps)
+    if d > ps or not seg:get_candidate_at(start + d - 1) then
+      close_assoc(env, ctx)
+      return kNoop
+    end
     return pick_assoc(env, ctx, seg, start + d - 1)
   end
 
@@ -428,10 +468,10 @@ local function handle_assoc(env, ctx, key, repr)
   -- win_quick skips kinfx_assoc. Wrap last -> first and first -> last here.
   if repr == "Page_Down" or repr == "Next" or repr == "equal"
       or repr == "Right" or repr == "KP_Right" then
-    env.assoc_navigated = true
     if not is_multi_page(seg, ps) then
       return kAccepted
     end
+    env.assoc_navigated = true
     if is_last_page(seg, ps) then
       seg.selected_index = 0
       return kAccepted
@@ -440,10 +480,10 @@ local function handle_assoc(env, ctx, key, repr)
   end
   if repr == "Page_Up" or repr == "Prior" or repr == "minus"
       or repr == "Left" or repr == "KP_Left" then
-    env.assoc_navigated = true
     if not is_multi_page(seg, ps) then
       return kAccepted
     end
+    env.assoc_navigated = true
     if page_start_of(seg, ps) == 0 then
       seg.selected_index = last_page_start(seg, ps)
       return kAccepted
@@ -453,7 +493,9 @@ local function handle_assoc(env, ctx, key, repr)
   -- Track explicit navigation inside association list so Return confirms
   -- whichever candidate the user navigated to (including slot 0 on any page).
   if repr == "Up" or repr == "Down" then
-    env.assoc_navigated = true
+    if seg:get_candidate_at(1) ~= nil then
+      env.assoc_navigated = true
+    end
     return kNoop
   end
   -- Enter closes and still reaches the app as a newline when the highlight
@@ -471,8 +513,8 @@ local function handle_assoc(env, ctx, key, repr)
     return kNoop
   end
 
-  -- Letters close and start a new code.
-  if repr:match("^[a-z]$") then
+  -- Letters (lower or upper) and navigation/operator keys close association cleanly.
+  if repr:match("^[A-Za-z]$") or ASSOC_CLOSE_PASS[repr] then
     close_assoc(env, ctx)
     return kNoop
   end

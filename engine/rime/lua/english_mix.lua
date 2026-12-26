@@ -45,6 +45,13 @@ local function remember_tail(ctx, text)
   elseif not (text and text:match("[a-z]$")) then
     ctx:set_property("kinfx_digit_tail", "")
   end
+  -- Track trailing '@' so domain/handle segments after '@' never auto-capitalize
+  -- (e.g. @gmail, @openai, @kinfx).
+  if text and text:sub(-1) == "@" then
+    ctx:set_property("kinfx_at_tail", "1")
+  elseif text and text ~= "" then
+    ctx:set_property("kinfx_at_tail", "")
+  end
 end
 
 local function commit_text(env, text, ascii)
@@ -205,6 +212,8 @@ local function assoc_active(ctx)
 end
 
 local function close_assoc(ctx)
+  ctx:set_property("kinfx_assoc_code", "")
+  ctx:set_property("kinfx_assoc_rearm", "")
   local comp = ctx.composition
   if comp and not comp:empty() then
     local seg = comp:back()
@@ -212,7 +221,6 @@ local function close_assoc(ctx)
       comp:pop_back()
     end
   end
-  ctx:set_property("kinfx_assoc_code", "")
 end
 
 -- Run state, shared by the processor and the hint filter (one Lua state).
@@ -319,12 +327,18 @@ local function v041_letter(env, ctx, ch)
   end
   local extended = input .. ch
   if #input == 2 then
+    -- Respect explicit paging/highlight movement (vd + Space -> 嫻 + h tops out 嫻
+    -- immediately instead of capturing vdh into a phrase hold).
+    local comp = ctx.composition
+    local seg = comp and not comp:empty() and comp:back() or nil
+    local user_moved = (seg and (seg.selected_index or 0) > 0)
+      or ctx:get_property("kinfx_win_view") == "hot"
     -- A complete listed word (mac, npm, csgo) must not top out its first two
     -- letters: membership promises English, so the third key keeps the whole
     -- run Latin instead of committing "ma" -> 百 (B1). A mere dictionary
     -- prefix (hel -> helm) still tops out, so the Chinese code 反 (he+l) is
     -- preserved (vdhel -> 好反, not 好).
-    if pm.may_capture(env, extended) or env.names[extended] then
+    if not user_moved and (pm.may_capture(env, extended) or env.names[extended]) then
       set_input(ctx, extended)
       return true
     end
@@ -406,6 +420,7 @@ end
 local function commit_word(env, ctx, text)
   reset()
   env.dot = nil
+  env.latin, env.latin_apos, env.camel_raw, env.camel_cap = nil, false, nil, nil
   with_guard(function() ctx:clear() end)
   -- 。 is only the held-dot sentinel here, never final English punctuation.
   if text and ascii_dot(env, ctx) then text = text:gsub("。", ".") end
@@ -485,6 +500,14 @@ local KEYCODE = { Shift_L = 0xffe1, Shift_R = 0xffe2, Caps_Lock = 0xffe5 }
 -- Unlisted kinfx_names shout-acronyms (abcd → ABCD) still return nil so the
 -- caller can split them as Sucheng; curated names (env.names) win first.
 local function space_text(env, raw)
+  -- Never auto-capitalize domains/handles right after '@'.
+  if env.engine.context:get_property("kinfx_at_tail") == "1" then
+    if word_text(env.en_mem, raw) ~= nil or env.names[raw] ~= nil
+       or word_text(env.names_mem, raw) ~= nil then
+      return raw
+    end
+    return nil
+  end
   local text, lower = word_text(env.en_mem, raw)
   -- An ordinary lowercase word stays lowercase (word, apple, edge); the
   -- names list only supplies the form for codes without one (openai -> OpenAI).
@@ -533,6 +556,9 @@ end
 
 -- Left Shift form: same rule (lowercase word first, then the names list).
 local function shift_text(env, raw)
+  if env.engine.context:get_property("kinfx_at_tail") == "1" then
+    return raw
+  end
   local text, lower = word_text(env.en_mem, raw)
   if lower then
     return text
@@ -602,6 +628,7 @@ local function read_env(env)
   -- highlighted candidate, then the punctuator types 。 (vd. -> 好。, Windows Quick)
   -- | true = "." pages (Weasel's paging_with_comma_period binding).
   env.period_pages = pm.config_bool(config, "win_quick/period_pages", false)
+  env.tab_expand = pm.config_bool(config, "win_quick/tab_expand", true)
   env.commit_key = config_str(config, "english/commit_key", "Shift_L")
   env.commit_code = KEYCODE[env.commit_key] or 0xffe1
   env.en_mem = pm.new_memory(env, "kinfx_en")
@@ -762,6 +789,7 @@ local function init(env)
   local ctx = env.engine.context
   ctx:set_property("kinfx_punct_tail", "")
   ctx:set_property("kinfx_digit_tail", "")
+  ctx:set_property("kinfx_at_tail", "")
   ctx:set_property("kinfx_mode_hold", "")
   width_init(env, ctx)
   -- Native CommitComposition bypasses processors. Consume only a proven raw
@@ -808,6 +836,7 @@ local function init(env)
          and (c:get_property("kinfx_assoc_code") or "") == "" then
         c:set_property("kinfx_punct_tail", "")
         c:set_property("kinfx_digit_tail", "")
+        c:set_property("kinfx_at_tail", "")
       end
       -- Consume the one-shot commit guard once the commit's own update(s) ran,
       -- so a later independent clear (its own empty-input update) resets the
@@ -1119,6 +1148,12 @@ local function dot_key(env, key)
     d.tail, d.raw = "", ""
     return nil
   end
+  -- Dotted email local-part (john.doe@gmail.com): hand over to email recognizer.
+  if kc == 0x40 and not (key:ctrl() or key:alt() or key:super()) and d.tail ~= "" then
+    env.dot = nil
+    env.latin = nil
+    return nil
+  end
   local letter = not (key:ctrl() or key:alt() or key:super())
     and ((kc >= 0x61 and kc <= 0x7a) or (kc >= 0x41 and kc <= 0x5a))
   local tail = letter and (d.tail .. string.char(kc):lower()) or d.tail
@@ -1176,13 +1211,25 @@ local function digit_tail_key(env, key)
     end
     env.digit_tail = nil
     ctx:set_property("kinfx_digit_tail", "")
+    if #buf >= 2 and UNIT_FULL[buf] then
+      commit_text(env, buf, true)
+      return nil
+    end
     for i = 1, #buf do
       env.engine:process_key(KeyEvent(buf:sub(i, i)))
     end
     return nil
   end
-  local is_x_digit = (buf == "x") and (digit_char(key) ~= nil)
+  local is_digit = digit_char(key) ~= nil
+  local is_x_digit = (buf == "x") and is_digit
   env.digit_tail = nil
+  if is_digit and #buf == 1 and buf ~= "x" then
+    ctx:set_property("kinfx_digit_tail", "")
+    for i = 1, #buf do
+      env.engine:process_key(KeyEvent(buf:sub(i, i)))
+    end
+    return nil
+  end
   if is_x_digit or UNIT_FULL[buf] then
     commit_text(env, buf, true)
     return nil
@@ -1293,7 +1340,7 @@ local function blur_plan(env, ctx)
   -- Native recognizer tokens use the ASCII-preserving Return path too; they
   -- are not covered by latin_token(), which intentionally excludes URL starts.
   local native_latin = seg and (seg:has_tag("uppercase") or seg:has_tag("url")
-    or seg:has_tag("email"))
+    or seg:has_tag("email") or seg:has_tag("alnum"))
   -- A highlighted candidate is still only a guess, but an explicitly selected
   -- prefix belongs to the user. Never replace it with the original short codes
   -- or a stale tracked English run when focus leaves. librime-lua exposes
@@ -1365,6 +1412,7 @@ finish_plan = function(env, plan)
   ctx:set_property("kinfx_blur", "")
   ctx:set_property("kinfx_punct_tail", "")
   ctx:set_property("kinfx_digit_tail", "")
+  ctx:set_property("kinfx_at_tail", "")
   return kAccepted
 end
 
@@ -1421,7 +1469,8 @@ publish_display = function(env, ctx)
   if comp and not comp:empty() then
     for _, seg in ipairs(comp:toSegmentation():get_segments()) do
       selected = selected or seg.status == "kSelected" or seg.status == "kConfirmed"
-      native_latin = native_latin or seg:has_tag("uppercase") or seg:has_tag("url") or seg:has_tag("email")
+      native_latin = native_latin or seg:has_tag("uppercase") or seg:has_tag("url")
+        or seg:has_tag("email") or seg:has_tag("alnum")
       local cand = seg:get_selected_candidate()
       if seg.start < 0 or seg._end < seg.start or seg._end > #input
           or (cand and (cand.start < 0 or cand._end < cand.start or cand._end > #input)) then
@@ -1495,8 +1544,20 @@ local function func(key, env)
       local raw, cap = env.camel_raw, env.camel_cap
       env.camel_raw, env.camel_cap = nil, nil
       local crepr = key:repr()
-      if crepr == "Escape" or crepr == "BackSpace" then
-        -- drop the pending capital; the key itself still runs
+      if crepr == "Escape" then
+        reset()
+        local ctxc = env.engine.context
+        with_guard(function() ctxc:clear() end)
+        return kAccepted
+      elseif crepr == "BackSpace" then
+        -- Consume BackSpace so only the pending capital is dropped, not the last Sucheng code.
+        return kAccepted
+      elseif key:ctrl() or key:alt() or key:super() then
+        -- Shortcut (e.g. Ctrl+C) cancels without dumping Chinese.
+        reset()
+        local ctxc = env.engine.context
+        with_guard(function() ctxc:clear() end)
+        return kNoop
       else
         local lower = not (key:ctrl() or key:alt() or key:super() or key:shift())
           and ckc >= 0x61 and ckc <= 0x7a
@@ -1515,9 +1576,10 @@ local function func(key, env)
   local kc0 = key.keycode
   local ctx0 = env.engine.context
   local seg0 = ctx0.composition and not ctx0.composition:empty() and ctx0.composition:back()
-  local native_latin = seg0 and (seg0:has_tag("uppercase") or seg0:has_tag("url") or seg0:has_tag("email"))
+  local native_latin = seg0 and (seg0:has_tag("uppercase") or seg0:has_tag("url")
+    or seg0:has_tag("email") or seg0:has_tag("alnum"))
   -- These keys end native Latin just as they end a smart English word. Keep
-  -- uppercase token continuations (-_+.'), and URL/email syntax, composing.
+  -- uppercase token continuations (-_+.'#@), and URL/email syntax, composing.
   -- Clear
   -- before bypassing ShapeFormatter: toggling its option on an active native
   -- composition would retranslate iPhone as Sucheng codes.
@@ -1526,19 +1588,19 @@ local function func(key, env)
       flush(env)
       return kNoop
     end
-    if seg0:has_tag("uppercase") and (kc0 == 0x60 or kc0 == 0x5c) then
+    if (seg0:has_tag("uppercase") or seg0:has_tag("alnum")) and (kc0 == 0x60 or kc0 == 0x5c) then
       commit_word(env, ctx0, ctx0:get_commit_text())
       return kNoop
     end
     if kc0 == 0x2c or kc0 == 0x3b or kc0 == 0x29 or kc0 == 0x5d or kc0 == 0x7d
-       or (is_symbol(kc0) and seg0:has_tag("uppercase")
-           and not ("-_+.'#"):find(string.char(kc0), 1, true))
+       or (is_symbol(kc0) and (seg0:has_tag("uppercase") or seg0:has_tag("alnum"))
+           and not ("-_+.'#@"):find(string.char(kc0), 1, true))
        or kc0 == 0xff0d or kc0 == 0xff8d then
       commit_word(env, ctx0, ctx0:get_commit_text() .. (kc0 < 0x80 and string.char(kc0) or ""))
       return kAccepted
     end
   end
-  if not env.latin and not key:release() and not (key:ctrl() or key:alt() or key:super())
+  if not env.latin and not env.dot and not key:release() and not (key:ctrl() or key:alt() or key:super())
      and (kc0 == 0x2c or kc0 == 0x2e or kc0 == 0x5d or kc0 == 0x7d) and latin_token(ctx0) then
     local input = ctx0.input
     if kc0 == 0x2e then
@@ -1594,8 +1656,38 @@ local function func(key, env)
       -- must not fall through to the selector.
       local ch = digit_char(key) or string.char(kc)
       local token = (ctx.input or "") .. ch
+      if ctx:get_property("kinfx_at_tail") ~= "1" and env.names[token:lower()] then
+        token = env.names[token:lower()]
+      end
       env.latin = token
       set_input(ctx, token)
+      return kAccepted
+    elseif not (key:ctrl() or key:alt() or key:super()) and kc == 0x40 then
+      -- user_1@gmail.com / gpt4@gmail.com: hand over to email recognizer.
+      local token = (ctx.input or "") .. "@"
+      env.latin, env.latin_apos, env.dot = nil, false, nil
+      set_input(ctx, token)
+      return kAccepted
+    elseif not (key:ctrl() or key:alt() or key:super())
+           and fallback:match("^[a-z]+[0-9][-_.'0-9A-Za-z]*$")
+           and (kc == 0x20 or kc == 0xff0d or kc == 0xff8d) then
+      -- Out-of-range digit Latin token (m4, x86, utf8, insta360): Space commits with
+      -- trailing space; Return confirms without passing through a stray newline.
+      local input = ctx.input or fallback
+      commit_word(env, ctx, input .. (kc == 0x20 and " " or ""))
+      return kAccepted
+    elseif key:repr() == "BackSpace" then
+      local input = ctx.input or ""
+      if #input > 1 then
+        local token = input:sub(1, -2)
+        env.latin = token
+        if env.latin_apos and not token:find("'") then env.latin_apos = false end
+        set_input(ctx, token)
+        return kAccepted
+      end
+      env.latin, env.latin_apos, env.dot = nil, false, nil
+      reset()
+      with_guard(function() ctx:clear() end)
       return kAccepted
     elseif kc == 0xff1b then
       env.latin, env.latin_apos, env.dot = nil, false, nil
@@ -1780,7 +1872,8 @@ function process(key, env)
     -- The punctuator only passes the key through in this mode, which some
     -- clients dropped; committing it here works the same everywhere.
     local cseg = ctx.composition and not ctx.composition:empty() and ctx.composition:back()
-    local in_url = cseg and (cseg:has_tag("url") or cseg:has_tag("email") or cseg:has_tag("uppercase"))
+    local in_url = cseg and (cseg:has_tag("url") or cseg:has_tag("email")
+      or cseg:has_tag("uppercase") or cseg:has_tag("alnum"))
     local url_start = S.tracking and kc < 0x80 and URL_START[S.raw .. string.char(kc)]
 
     -- Space on a URL / email: commit it plus a space, like an English word
@@ -1790,23 +1883,38 @@ function process(key, env)
       commit_word(env, ctx, (ctx.input or "") .. " ")
       return kAccepted
     end
-    -- Space after a capitalised word or acronym (Sony, PS5, AI): commit what is
-    -- shown plus the space, like a lowercase English word. librime committed
-    -- the letters and dropped the Space, so "Sony PS5 " came out "SonyPS5".
+    -- Space after a capitalised word, acronym, or alnum token (Sony, PS5, AI, m4, x86):
+    -- commit what is shown plus the space, like a lowercase English word.
     if repr == "space" and not S.tracking and env.smart and env.space_mode ~= "off"
-       and cseg and cseg:has_tag("uppercase") then
+       and cseg and (cseg:has_tag("uppercase") or cseg:has_tag("alnum")) then
       commit_word(env, ctx, ctx:get_commit_text() .. " ")
       return kAccepted
     end
     if ctx:get_option("ascii_punct") and not ctx:get_option("ascii_mode") and not in_url
        and not url_start
        and not (key:ctrl() or key:alt() or key:super()) and is_symbol(kc) then
+      local assoc_pick_sym = false
       if assoc_active(ctx) then
-        close_assoc(ctx)
+        local SHIFT_PICK = {
+          [0x21] = 1, [0x40] = 2, [0x23] = 3, [0x24] = 4, [0x25] = 5,
+          [0x5e] = 6, [0x26] = 7, [0x2a] = 8, [0x28] = 9,
+        }
+        local slot = SHIFT_PICK[kc]
+        if slot and (slot < 9 or env.paren_pick) then
+          local pg, aseg, ps = menu_page(env, ctx)
+          if slot <= ps and aseg and aseg:get_candidate_at(pg * ps + slot - 1) ~= nil then
+            assoc_pick_sym = true
+          end
+        end
+        if not assoc_pick_sym then
+          close_assoc(ctx)
+        end
       end
-      local text = end_text(env, ctx)
-      commit_word(env, ctx, text .. string.char(kc))
-      return kAccepted
+      if not assoc_pick_sym then
+        local text = end_text(env, ctx)
+        commit_word(env, ctx, text .. string.char(kc))
+        return kAccepted
+      end
     end
   end
 
@@ -1817,16 +1925,18 @@ function process(key, env)
   if not key:release() and assoc_active(ctx) and
      not (key:ctrl() or key:alt() or key:super()) then
     -- Shift+9 sent as 9 / KP_9 with the Shift mask (direct process_key, some
-    -- remote or on-screen keyboards): the punctuator would type 9, so commit
-    -- the parenthesis here.
+    -- remote or on-screen keyboards): when paren_pick is true and slot 9 exists
+    -- on this page, let assoc_keys pick slot 9; otherwise close and type （ / (.
     local shift_nine = key:shift() and (kc == 0x39 or kc == 0xffb9)
+    local can_pick_nine = false
+    if env.paren_pick and (kc == 0x28 or shift_nine) then
+      local pg, aseg, ps = menu_page(env, ctx)
+      can_pick_nine = ps >= 9 and aseg ~= nil and aseg:get_candidate_at(pg * ps + 8) ~= nil
+    end
     if ASSOC_PUNCT[repr] or (repr == "space" and env.assoc_space == "type")
-       or ((kc == 0x28 or shift_nine) and not env.paren_pick) then
+       or ((kc == 0x28 or shift_nine) and not can_pick_nine) then
       close_assoc(ctx)
       if shift_nine and kc ~= 0x28 then
-        -- Not `a and b or c`: full_shape() == false is falsy and would fall
-        -- through to the ascii_punct branch (Shift+9 typed （ under
-        -- ascii_punct_default).
         local wide_paren
         if env.ascii_punct_default then
           wide_paren = full_shape(env)
@@ -2060,29 +2170,35 @@ function process(key, env)
     end
   end
 
-  -- Trailing digits stay in the Latin token (gpt4, utf8, sha256, mp3) instead of
-  -- selecting a Chinese candidate. A 3-letter Chinese phrase (ofc2 → 無錯) and
-  -- valid 1–2 letter Sucheng picks (vd1, m1, x1, x2) still select.
-  -- For a 1-letter code whose menu has NO candidate at that digit (e.g. m4, x86,
-  -- or digit 0), hold as Latin instead of letting selector silently swallow it.
+  -- Sucheng-first digit priority: whenever a non-Latin candidate menu is open
+  -- and digits 1..9 hit a valid candidate on the current page (<= page_size),
+  -- always select Chinese (mp3->恐, mp4->惡, ps5->怍, the1->芽水, and1->日子,
+  -- conovd1->欲久好). Out-of-range digits on English/single-letter stems (m4, x86,
+  -- gpt4, utf8) enter the alnum recognizer Latin token automatically.
   local digit = plain and S.tracking and S.raw ~= "" and digit_char(key) or nil
   if digit then
+    local dnum = tonumber(digit) or 0
+    if dnum >= 1 and dnum <= 9 and ctx:has_menu() and not assoc_active(ctx) then
+      local pg, seg, ps = menu_page(env, ctx)
+      if dnum <= ps and seg and seg:get_candidate_at(pg * ps + dnum - 1) ~= nil then
+        flush(env)
+        return kNoop
+      end
+    end
     local nxt = S.raw .. digit
     local named = env.names[nxt] or env.name_prefix[nxt]
     local english = #S.raw >= 3 and not chinese_held(ctx)
       and ((space_allowed(env, S.raw) and space_text(env, S.raw))
         or unknown_space_ok(env, ctx))
-    local out_of_range_single = false
-    if #S.raw == 1 and ctx:has_menu() then
-      local _, seg, ps = menu_page(env, ctx)
-      local dnum = tonumber(digit) or 0
-      if dnum == 0 or (seg and seg:get_candidate_at(dnum - 1) == nil) then
-        out_of_range_single = true
+    local out_of_range = false
+    if ctx:has_menu() and not assoc_active(ctx) then
+      local pg, seg, ps = menu_page(env, ctx)
+      if dnum == 0 or dnum > ps or (seg and seg:get_candidate_at(pg * ps + dnum - 1) == nil) then
+        out_of_range = true
       end
-      local _ = ps
     end
-    if named or english or out_of_range_single then
-      local shown = env.names[nxt]
+    if named or english or out_of_range then
+      local shown = (ctx:get_property("kinfx_at_tail") ~= "1") and env.names[nxt] or nil
       if not shown then
         local stem = S.raw
         if #S.raw >= 3 and space_allowed(env, S.raw) and not chinese_held(ctx) then
@@ -2113,6 +2229,9 @@ function process(key, env)
       close_assoc(ctx)
       return kNoop
     end
+    if env.tab_expand and ctx:has_menu() then
+      return kNoop
+    end
     if S.tracking or R.alive or ctx:is_composing() or hidden_hold(env, ctx) then
       blur(env)
       return kNoop
@@ -2136,6 +2255,13 @@ function process(key, env)
       set_input(ctx, url)
       return kAccepted
     end
+  end
+  -- Email local-part + '@' keeps exact lowercase letters (kinfx@gmail.com, openai@gmail.com).
+  if plain and kc == 0x40 and S.raw ~= "" and not chinese_held(ctx) then
+    local raw = S.raw
+    reset()
+    set_input(ctx, raw .. "@")
+    return kAccepted
   end
   -- A hyphen during a tracked run joins a Latin token (e-mail, x-ray, hard-coded).
   -- On page 0, key_binder's minus → Page_Up is a no-op that used to swallow '-'.
@@ -2374,6 +2500,7 @@ return {
          or (kc >= 0xff50 and kc <= 0xff58)) then
       ctx:set_property("kinfx_punct_tail", "")
       ctx:set_property("kinfx_digit_tail", "")
+      ctx:set_property("kinfx_at_tail", "")
     end
     if not key:release() and plain and ctx:get_option("ascii_mode")
        and not ctx:is_composing() and (ctx.input or "") == ""
@@ -2407,6 +2534,7 @@ return {
        and plain and not (key:shift() and assoc_active(ctx)) then
       ctx:set_property("kinfx_digit_tail", "")
       ctx:set_property("kinfx_punct_tail", "")
+      ctx:set_property("kinfx_at_tail", "")
     end
     -- Skip duplicate work when idle with no hidden hold and update_notifier already ran.
     local active_state = (ctx.input or "") ~= "" or S.tracking or R.alive or hidden_hold(env, ctx)

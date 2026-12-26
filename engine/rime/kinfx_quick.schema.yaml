@@ -6,7 +6,7 @@
 schema:
   schema_id: kinfx_quick
   name: KINFX 中英混打輸入法 · 速成
-  version: "0.6.0"
+  version: "0.6.2"
   author:
     - KINFX
     - 速成規則／碼表源流見 NOTICE（rime-quick / rime-cangjie）
@@ -74,11 +74,13 @@ engine:
     - table_translator@phrase
     - table_translator@english
     - lua_translator@assoc_translator
+    - reverse_lookup_translator
   filters:
+    - simplifier
     - uniquifier
     # 英文延遲頂字時喺游標後提示（␣word／⇧letters），候選唔改。
     - lua_filter@english_hint
-    # 正常頁原序通過（碼表已釘 Win 頭 9）。熱門頁先至改顯示。
+    # 正常頁原序通過（碼表已釘 Win 頭 9）。熱門頁／Tab 展開先至改顯示。
     - lua_filter@win_quick_menu
 
 # 混打預設：唔靠切 ascii_mode。
@@ -185,6 +187,8 @@ association:
   max: 54
   # 揀字後第一下空白：page＝翻聯想頁（預設，Windows，循環翻頁）｜type＝關聯想再打空格
   space: page
+  # Shift+9：當該頁有第 9 個聯想詞時選取第 9 項；否則關閉聯想並輸入（ / (
+  paren_pick: true
 
 assoc_translator:
   tag: kinfx_assoc
@@ -261,7 +265,7 @@ recognizer:
   import_preset: default
   patterns:
     # 零切換混打主路徑：大寫開頭英詞、email、URL
-    email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
+    email: "^[A-Za-z0-9][-_+.'0-9A-Za-z]*@.*$"
     # v0.5.9：單碼後面即刻大楷（iPhone、eSIM、xAI）成串留拉丁，唔再頂成 戈Phone。
     # 亦保留 C#/F# 等單大寫字母＋# 語言名。
     uppercase: "^[a-z][A-Z][-_+.'0-9A-Za-z]*$|^[a-z]{2}[A-Z][-_+.'0-9A-Za-z]*$|^[A-Z]#$|^[A-Z][-_+.'0-9A-Za-z]*$"

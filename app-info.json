@@ -1,7 +1,7 @@
 {
   "name": "KINFX Input",
-  "version": "0.1.15",
-  "build": 15,
+  "version": "0.1.16",
+  "build": 16,
   "about": "KINFX Input 是獨立的速成中英混打輸入法。引擎為 librime 與 KINFX 速成詞庫，已封入程式內，100% 本機離線運作，毋須連網或另裝其他框架。",
   "help": [
     "啟用：在系統的輸入法選單選「KINFX Input」。",

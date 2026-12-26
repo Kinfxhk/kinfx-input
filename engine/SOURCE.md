@@ -3,9 +3,9 @@
 本目錄的 `rime/` 由核心引擎倉庫 [`Kinfxhk/kinfx-ime`](https://github.com/Kinfxhk/kinfx-ime) 自動同步，**請勿直接手改 `engine/rime/`**。
 
 - **單一核心引擎來源**：`Kinfxhk/kinfx-ime`
-- **Schema 版本**：`v0.6.0`
-- **同步來源參考**：`fix/mixed-input-mode-switch-stuck`（commit `78caa6d3010eb71eb58dcaf06951da77847c25bb`）
-- **同步時間（UTC）**：`2026-12-07T11:17:10Z`
+- **Schema 版本**：`v0.6.2`
+- **同步來源參考**：`v0.6.2`（commit `eaccf30912e3b1ebd1426050906005bfa3a1b5ce`）
+- **同步時間（UTC）**：`2026-12-26T12:35:47Z`
 
 ## 如何更新引擎
 
@@ -16,7 +16,7 @@
 python3 scripts/sync-engine.py --from-dir ../kinfx-ime
 
 # 或由 GitHub 指定 tag 同步
-python3 scripts/sync-engine.py --ref v0.6.0
+python3 scripts/sync-engine.py --ref v0.6.2
 
 # 檢查本目錄與上游是否零漂移（CI 用）
 python3 scripts/sync-engine.py --from-dir ../kinfx-ime --check

@@ -87,6 +87,11 @@ class Engine:
         lib.kx_session.restype = ctypes.c_size_t
         for n in ("kx_alive", "kx_destroy", "kx_clear", "kx_commit_composition"):
             getattr(lib, n).argtypes = [ctypes.c_size_t]
+        for n in ("kx_abort", "kx_flush"):
+            if hasattr(lib, n):
+                getattr(lib, n).argtypes = [ctypes.c_size_t]
+        if hasattr(lib, "kx_set_version"):
+            lib.kx_set_version.argtypes = [ctypes.c_char_p]
         lib.kx_key.argtypes = [ctypes.c_size_t, ctypes.c_int, ctypes.c_int]
         lib.kx_select_candidate_on_current_page.argtypes = [ctypes.c_size_t, ctypes.c_int]
         lib.kx_select_candidate_on_current_page.restype = ctypes.c_int
@@ -157,6 +162,15 @@ class Engine:
 
     def start(self):
         os.makedirs(os.path.join(self.user, "log"), exist_ok=True)
+        # Purge stale compiled user/build artifacts when package version changes.
+        ver = INFO.get("version", "")
+        stamp_path = os.path.join(self.user, ".bundle-version")
+        try:
+            prev_ver = open(stamp_path, encoding="utf-8").read().strip()
+        except OSError:
+            prev_ver = ""
+        if ver and prev_ver != ver:
+            shutil.rmtree(os.path.join(self.user, "build"), ignore_errors=True)
         # The Lua scripts read their word lists from the user dir; keep it equal to the package.
         for n in TEXT_FILES:
             src, dst = os.path.join(self.shared, n), os.path.join(self.user, n)
@@ -164,8 +178,16 @@ class Engine:
                 shutil.copyfile(src, dst)
         self.settings = load(self.settings_path)
         self._write_custom()
+        if ver and hasattr(self.lib, "kx_set_version"):
+            self.lib.kx_set_version(ver.encode("utf-8"))
         ok = self.lib.kx_start(self.shared.encode(), self.user.encode(),
                                os.path.join(self.user, "log").encode(), 0)
+        if ok and ver:
+            try:
+                with open(stamp_path, "w", encoding="utf-8") as f:
+                    f.write(ver)
+            except OSError:
+                pass
         self.stamp = self._mtime()
         self._load_full_shape_state()
         return ok != 0
@@ -392,6 +414,19 @@ class Engine:
             self.lib.kx_clear(sid)
         else:
             self._revoke_routing(h)
+
+    def abort(self, h):
+        sid = self.native_session(h)
+        if sid and hasattr(self.lib, "kx_abort"):
+            self.lib.kx_abort(sid)
+        elif sid:
+            self.lib.kx_clear(sid)
+        self.undrained.discard(h)
+
+    def flush(self, h):
+        sid = self.native_session(h)
+        if sid and hasattr(self.lib, "kx_flush"):
+            self.lib.kx_flush(sid)
 
     def alive(self, h):
         return bool(h) and self.lib.kx_alive(self.native_session(h)) != 0

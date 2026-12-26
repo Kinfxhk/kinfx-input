@@ -242,7 +242,8 @@ do {
 check(typeEng("vd1,") == "好,", "default half-width comma")
 check(typeEng("vd1.") == "好.", "default half-width period")
 check(typeEng("vd1?") == "好?", "default half-width question mark")
-check(typeEng("vd1(") == "好(", "default half-width left paren")
+check(typeEng("vd1(") == "好了", "Shift+9 picks 9th association candidate when 9 items exist")
+check(runEngine(chars("vd1") + [(0xff1b, 0)] + chars("(")).commit == "好(", "default half-width left paren after association dismissed")
 check(typeEng("vd1/") == "好/", "default half-width slash")
 do {
   // Toggle full_shape with stray Ctrl+. ascii_punct ON -> Shift+Space auto-clears ascii_punct!

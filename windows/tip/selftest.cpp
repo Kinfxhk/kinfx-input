@@ -195,6 +195,10 @@ int main() {
       Check("space " + tag + ": 60cm", typeIn(m, {"60cm", " "}), "60cm ");
       Check("space " + tag + ": 60 then two", typeIn(m, {"60", " ", " "}), "60  ");
     }
+    Check("digit priority mp3 -> \xe6\x81\x90", typeIn(0, {"mp3"}), "\xe6\x81\x90");
+    Check("email kinfx@gmail.com lowercase", typeIn(0, {"kinfx@gmail.com", " "}), "kinfx@gmail.com ");
+    Check("email @openai lowercase", typeIn(0, {"@openai", " "}), "@openai ");
+    Check("paged vd Space h tops out \xe5\xab\xbb", typeIn(0, {"vd", " ", "h"}), "\xe5\xab\xbb");
     {
       int c = 0;
       typeIn(1, {"vd", " "}, &c);  // composing Space still pages, it does not commit a space

@@ -38,7 +38,7 @@ cat > "$B/asan_shim.c" <<'EOF'
 #include "kx_shim.h"
 
 int main(int argc, char **argv) {
-  kx_set_version("0.1.15");
+  kx_set_version("0.1.16");
   kx_set_min_log_level(2);
   assert(kx_start(argv[1], argv[2], argv[3], 0) == 1);
   // 500 rapid session lifecycles with typing, context reads, aborts, flushes, properties

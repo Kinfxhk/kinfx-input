@@ -180,7 +180,13 @@ local function split_commit(env, ctx, input, ch)
   end
   local rest = input:sub(i) .. ch
   ctx:clear()
-  env.engine:commit_text(table.concat(out))
+  local committed = table.concat(out)
+  env.engine:commit_text(committed)
+  if committed ~= "" then
+    ctx:set_property("kinfx_punct_tail", "other")
+    ctx:set_property("kinfx_digit_tail", "")
+    ctx:set_property("kinfx_at_tail", "")
+  end
   ctx:push_input(rest)
   return true
 end
@@ -203,7 +209,13 @@ local function processor_func(key, env)
   end
   local extended = input .. ch
   if #input == 2 then
-    if may_capture(env, extended) and ctx:push_input(ch) then
+    -- Respect explicit candidate paging/highlight movement (e.g. vd + Space + h
+    -- tops out 嫻 immediately instead of capturing vdh into a phrase hold).
+    local comp = ctx.composition
+    local seg = comp and not comp:empty() and comp:back() or nil
+    local user_moved = (seg and (seg.selected_index or 0) > 0)
+      or ctx:get_property("kinfx_win_view") == "hot"
+    if not user_moved and may_capture(env, extended) and ctx:push_input(ch) then
       return kAccepted
     end
     return kNoop -- speller tops out, exactly like Windows

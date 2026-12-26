@@ -57,7 +57,7 @@ int kx_start(const char *shared_dir, const char *user_dir, const char *log_dir, 
   t.user_data_dir = saved_user_dir;
   t.distribution_name = "KINFX Input";
   t.distribution_code_name = "kinfx-input";
-  t.distribution_version = saved_version ? saved_version : "0.1.15";
+  t.distribution_version = saved_version ? saved_version : "0.1.16";
   t.app_name = "rime.kinfx-input";
   t.min_log_level = configured_min_log_level;
   t.log_dir = saved_log_dir;
@@ -170,12 +170,19 @@ int kx_has_pending(uintptr_t s) {
   int present = api->get_property((RimeSessionId)s, "kinfx_blur", plan, sizeof plan);
   if (present) {
     if (!memchr(plan, 0, sizeof plan - 1)) return -1;
-    return *plan ? 1 : 0;
+    if (*plan) return 1;
+  } else {
+    char owner[64];
+    memset(owner, 0xff, sizeof owner);
+    if (!api->get_property((RimeSessionId)s, "kinfx_english_state", owner, sizeof owner) ||
+        !memchr(owner, 0, sizeof owner - 1) || !*owner) return -1;
   }
-  char owner[64];
-  memset(owner, 0xff, sizeof owner);
-  if (!api->get_property((RimeSessionId)s, "kinfx_english_state", owner, sizeof owner) ||
-      !memchr(owner, 0, sizeof owner - 1) || !*owner) return -1;
+  char assoc[64];
+  memset(assoc, 0xff, sizeof assoc);
+  if (api->get_property((RimeSessionId)s, "kinfx_assoc_code", assoc, sizeof assoc)) {
+    if (!memchr(assoc, 0, sizeof assoc - 1)) return -1;
+    if (*assoc) return 1;
+  }
   return 0;
 }
 // This context belongs to an idle controller, not a document or recovery plan.

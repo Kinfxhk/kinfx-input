@@ -18,6 +18,7 @@ final class KINFXInputController: IMKInputController {
   private var leftShift = LeftShiftTracker()
   private weak var candidateClient: AnyObject?
   private var activeBundleID: String?
+  private var menuGeneration: UInt64 = 0
 
   private var engine: Engine { AppDelegate.engine }
 
@@ -98,6 +99,7 @@ final class KINFXInputController: IMKInputController {
   }
 
   private func abortComposition(_ client: IMKTextInput) {
+    menuGeneration &+= 1
     candidateClient = nil
     cancelLeftShift()
     chord.reset()
@@ -345,8 +347,9 @@ final class KINFXInputController: IMKInputController {
     return rect
   }
 
-  private func pickCandidate(_ index: Int) {
-    guard AppDelegate.panel.owns(ObjectIdentifier(self)),
+  private func pickCandidate(_ index: Int, generation: UInt64) {
+    guard generation == menuGeneration,
+          AppDelegate.panel.owns(ObjectIdentifier(self)),
           session != 0, engine.alive(session) else { return }
     cancelLeftShift()
     guard let client = (candidateClient as? IMKTextInput) ?? self.client(),
@@ -354,8 +357,9 @@ final class KINFXInputController: IMKInputController {
     update(client)
   }
 
-  private func pageCandidates(_ down: Bool) {
-    guard AppDelegate.panel.owns(ObjectIdentifier(self)),
+  private func pageCandidates(_ down: Bool, generation: UInt64) {
+    guard generation == menuGeneration,
+          AppDelegate.panel.owns(ObjectIdentifier(self)),
           session != 0, engine.alive(session) else { return }
     cancelLeftShift()
     guard let client = (candidateClient as? IMKTextInput) ?? self.client() else { return }
@@ -372,6 +376,8 @@ final class KINFXInputController: IMKInputController {
 
   // Push commit text, preedit and candidates to the client after every key.
   private func update(_ client: IMKTextInput) {
+    menuGeneration &+= 1
+    let gen = menuGeneration
     if let text = engine.takeCommit(session) {
       Trace.log("  commit [\(text)]")
       client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -399,9 +405,9 @@ final class KINFXInputController: IMKInputController {
               let client = (self.candidateClient as? IMKTextInput) ?? self.client() else { return nil }
         return self.resolveCaret(for: client)
       }, onSelect: { [weak self] index in
-        self?.pickCandidate(index)
+        self?.pickCandidate(index, generation: gen)
       }, onPage: { [weak self] down in
-        self?.pageCandidates(down)
+        self?.pageCandidates(down, generation: gen)
       })
     }
   }
@@ -429,13 +435,16 @@ final class KINFXInputController: IMKInputController {
   }
 
   private func blur(_ client: IMKTextInput) {
+    menuGeneration &+= 1
     candidateClient = nil
     cancelLeftShift()
     chord.reset()
     let committed = engine.blur(session) ?? ""
     // The engine keeps the run normally; if focus loss already cleared it, fall back
-    // to the letters the preedit showed so an unfinished English run survives.
-    let text = committed.isEmpty ? pendingLetters : committed
+    // to the letters the preedit showed so an unfinished English run survives (unless
+    // short_blur == commit for 1-2 char codes).
+    let allowShadow = engine.settings["short_blur"] != "commit" || pendingLetters.count > 2
+    let text = committed.isEmpty ? (allowShadow ? pendingLetters : "") : committed
     Trace.log("  blur commit [\(text)] engine=[\(committed)] shadow=[\(pendingLetters)]")
     pendingLetters = ""
     if !text.isEmpty {
@@ -490,6 +499,7 @@ final class KINFXInputController: IMKInputController {
   }
 
   override func deactivateServer(_ sender: Any!) {
+    menuGeneration &+= 1
     candidateClient = nil
     lastValidCaret = nil
     if session != 0, let client = sender as? IMKTextInput {

@@ -114,6 +114,14 @@ def apply_kinfx_input_schema_overlay(schema_text: str) -> str:
             "Overlay failed: could not locate recognizer/patterns/reverse_lookup in kinfx_quick.schema.yaml"
         )
 
+    # 4. Keep Tab pass-through in standalone shells unless enabled via settings.json.
+    tab_re = re.compile(r"\n  tab_expand: true\n")
+    out, n4 = tab_re.subn("\n  tab_expand: false\n", out, count=1)
+    if n4 != 1:
+        raise RuntimeError(
+            "Overlay failed: could not locate win_quick/tab_expand in kinfx_quick.schema.yaml"
+        )
+
     return out
 
 

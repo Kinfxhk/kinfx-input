@@ -76,6 +76,7 @@ static int ChordBit(WPARAM w) {
 }
 
 static int KeySym(WPARAM vk, LPARAM lp) {
+  const unsigned scan = (unsigned)((lp >> 16) & 0xff);
   switch (vk) {
     case VK_RETURN: return 0xff0d;
     case VK_BACK: return 0xff08;
@@ -91,17 +92,46 @@ static int KeySym(WPARAM vk, LPARAM lp) {
     case VK_HOME: return 0xff50;
     case VK_END: return 0xff57;
     case VK_DELETE: return 0xffff;
-    case VK_SHIFT: return ((lp >> 16) & 0xff) == 0x36 ? 0xffe2 : 0xffe1;
+    case VK_SHIFT: return scan == 0x36 ? 0xffe2 : 0xffe1;
     case VK_LSHIFT: return 0xffe1;
     case VK_RSHIFT: return 0xffe2;
+    case VK_MULTIPLY: return 0xffaa;
+    case VK_ADD: return 0xffab;
+    case VK_SUBTRACT: return 0xffad;
+    case VK_DECIMAL: return 0xffae;
+    case VK_DIVIDE: return 0xffaf;
   }
+  if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return 0xffb0 + (int)(vk - VK_NUMPAD0);
   BYTE ks[256];
   if (!GetKeyboardState(ks)) return 0;
   ks[VK_CONTROL] = ks[VK_MENU] = 0;  // Rime wants the base character
   wchar_t buf[4];
-  int n = ToUnicode((UINT)vk, (UINT)((lp >> 16) & 0xff), ks, buf, 4, 4 /* no dead-key state change */);
+  int n = ToUnicode((UINT)vk, scan, ks, buf, 4, 4 /* no dead-key state change */);
   if (n == 1 && buf[0] >= 0x20 && buf[0] < 0x7f) return buf[0];
   return 0;
+}
+
+static int NormalizeMenuDigitSym(WPARAM vk, LPARAM lp, int sym, int mask) {
+  const unsigned scan = (unsigned)((lp >> 16) & 0xff);
+  const bool ext = ((lp >> 24) & 1) != 0;
+  const bool shifted = (mask & kShift) != 0;
+  const bool plainMods = (mask & (kControl | kAlt)) == 0;
+  if (!ext && shifted && plainMods) {
+    switch (scan) {
+      case 0x4f: return vk == VK_END ? 0xffb1 : sym;
+      case 0x50: return vk == VK_DOWN ? 0xffb2 : sym;
+      case 0x51: return vk == VK_NEXT ? 0xffb3 : sym;
+      case 0x4b: return vk == VK_LEFT ? 0xffb4 : sym;
+      case 0x4c: return vk == VK_CLEAR ? 0xffb5 : sym;
+      case 0x4d: return vk == VK_RIGHT ? 0xffb6 : sym;
+      case 0x47: return vk == VK_HOME ? 0xffb7 : sym;
+      case 0x48: return vk == VK_UP ? 0xffb8 : sym;
+      case 0x49: return vk == VK_PRIOR ? 0xffb9 : sym;
+      case 0x52: return vk == VK_INSERT ? 0xffb0 : sym;
+    }
+  }
+  if (!shifted && plainMods && vk >= '1' && vk <= '9') return (int)vk;
+  return sym;
 }
 
 // Left Shift (VK_SHIFT scan 0x2a, or VK_LSHIFT). Right Shift is scan 0x36.
@@ -935,7 +965,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       km->UnadviseKeyEventSink(id_);
       km->Release();
     }
-    if (sess_) { kx_destroy(sess_); sess_ = 0; }
+    if (sess_) { kx_flush(sess_); kx_destroy(sess_); sess_ = 0; }
     cand_.Destroy();
 
     if (tm_) { tm_->Release(); tm_ = nullptr; }
@@ -1122,6 +1152,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
       commit = raw ? kx::Wide(raw) : L"";
       free(raw);
       kx_clear(sess_);
+      kx_flush(sess_);
     }
     const auto generation = generation_ + 1;
     ResetInput();
@@ -1263,6 +1294,7 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
     noUpdate_ = false;
     ignoreOwnEndEdit_ = false;
     int sym = KeySym(w, l), mask = Mask();
+    if (cands_ && !up) sym = NormalizeMenuDigitSym(w, l, sym, mask);
     const bool leftShift = IsLeftShift(w, l);
     // Unmapped keys (F1–F12, Win, PrintScreen: KeySym()==0) and other modifiers disarm a
     // pending Left Shift tap without sending 0xffe1. Idle Tab is not a shifted key either;
@@ -1665,11 +1697,15 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
                [this, context, generation, hwnd, ctx](bool down) { PageCandidates(context.get(), generation, hwnd, ctx, down); });
   }
 
+  static bool FocusMatches(HWND cur, HWND want) {
+    if (!want || cur == want || !cur) return true;
+    return GetAncestor(cur, GA_ROOT) == GetAncestor(want, GA_ROOT);
+  }
   void PickCandidate(ITfContext *c, unsigned long long generation, HWND hwnd, const std::string &menu, int item) {
     AddRef(); auto lifetime = Adopt(this);
-    if (!sess_ || item < 0 || item >= 9 || generation != generation_ || GetFocus() != hwnd || !Same(c, focus_)) return;
+    if (!sess_ || item < 0 || item >= 9 || generation != generation_ || !FocusMatches(GetFocus(), hwnd) || !Same(c, focus_)) return;
     EnsureContext(c);
-    if (generation != generation_ || GetFocus() != hwnd || !Same(c, focus_)) return;
+    if (generation != generation_ || !FocusMatches(GetFocus(), hwnd) || !Same(c, focus_)) return;
     char *raw = kx_context(sess_); std::string current = raw ? raw : ""; free(raw);
     if (menu != current) return;  // page, highlight and preedit must still be the displayed snapshot
     pending_ = false; chord_ = KxChord();
@@ -1681,9 +1717,9 @@ class Tip : public ITfTextInputProcessorEx, public ITfKeyEventSink, public ITfCo
   // Footer ◀ / ▶ and the wheel: same Page_Up / Page_Down the keyboard already sends.
   void PageCandidates(ITfContext *c, unsigned long long generation, HWND hwnd, const std::string &menu, bool down) {
     AddRef(); auto lifetime = Adopt(this);
-    if (!sess_ || generation != generation_ || GetFocus() != hwnd || !Same(c, focus_)) return;
+    if (!sess_ || generation != generation_ || !FocusMatches(GetFocus(), hwnd) || !Same(c, focus_)) return;
     EnsureContext(c);
-    if (generation != generation_ || GetFocus() != hwnd || !Same(c, focus_)) return;
+    if (generation != generation_ || !FocusMatches(GetFocus(), hwnd) || !Same(c, focus_)) return;
     char *raw = kx_context(sess_); std::string current = raw ? raw : ""; free(raw);
     if (menu != current) return;
     pending_ = false; chord_ = KxChord();

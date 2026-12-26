@@ -32,6 +32,18 @@ MODS = {
     IBus.KEY_Alt_L: 4, IBus.KEY_Alt_R: 4,
 }
 CHORDS = (1 | 2, 4 | 2)  # Ctrl+Shift, Alt+Shift
+KP_NAV_TO_DIGIT = {
+    0xff9e: 0xffb0,  # KP_Insert -> KP_0
+    0xff9c: 0xffb1,  # KP_End    -> KP_1
+    0xff99: 0xffb2,  # KP_Down   -> KP_2
+    0xff9b: 0xffb3,  # KP_Next   -> KP_3
+    0xff96: 0xffb4,  # KP_Left   -> KP_4
+    0xff9d: 0xffb5,  # KP_Begin  -> KP_5
+    0xff98: 0xffb6,  # KP_Right  -> KP_6
+    0xff95: 0xffb7,  # KP_Home   -> KP_7
+    0xff97: 0xffb8,  # KP_Up     -> KP_8
+    0xff9a: 0xffb9,  # KP_Prior  -> KP_9
+}
 
 
 def _printable_ascii(keyval):
@@ -58,6 +70,7 @@ class KxEngine(IBus.Engine):
         self.peak = 0      # every modifier seen since the chord started
         self.dirty = False  # a real key broke the chord
         self.secure = False
+        self._lookup_visible = False
 
     def _chord(self, keyval, state):
         """Returns True when the key completed a bare chord (and the toggle was sent)."""
@@ -118,6 +131,17 @@ class KxEngine(IBus.Engine):
         # shared shift timer (Shift_R: commit_text) and flips into English.
         if keyval == IBus.KEY_Shift_R:
             return True
+        if not (state & IBus.ModifierType.RELEASE_MASK):
+            # Normalize Shift+Numpad nav keysyms to KP_0..KP_9 when a lookup table is visible
+            # (fixes Shift+Numpad association picks), and top-row hardware keycodes 10..18 to
+            # ASCII '1'..'9' on non-US layouts (AZERTY) while candidates are open.
+            if self._lookup_visible and keyval in KP_NAV_TO_DIGIT and (state & IBus.ModifierType.SHIFT_MASK):
+                keyval = KP_NAV_TO_DIGIT[keyval]
+            elif (self._lookup_visible and 10 <= keycode <= 18
+                  and not (0x31 <= keyval <= 0x39)
+                  and not (state & (IBus.ModifierType.SHIFT_MASK | IBus.ModifierType.CONTROL_MASK
+                                    | IBus.ModifierType.MOD1_MASK | IBus.ModifierType.SUPER_MASK))):
+                keyval = 0x31 + (keycode - 10)
         handled = ENGINE.key(self.sess, keyval, int(state) & int(MASK))
         self._update()
         return handled
@@ -143,6 +167,7 @@ class KxEngine(IBus.Engine):
         self.update_auxiliary_text(IBus.Text.new_from_string(aux), bool(aux))
         self.update_preedit_text_with_mode(IBus.Text.new_from_string(shown or pre), cur, bool(shown or pre),
                                            IBus.PreeditFocusMode.COMMIT if shown else IBus.PreeditFocusMode.CLEAR)
+        self._lookup_visible = bool(cands)
         if not cands:
             self.hide_lookup_table()
             return
@@ -174,12 +199,14 @@ class KxEngine(IBus.Engine):
     def do_focus_out(self):
         self.mods = self.peak = 0
         self.dirty = False  # releases from the old field must not complete a chord here
+        self._lookup_visible = False
         if ENGINE.alive(self.sess):  # ibus already committed the COMMIT-mode preedit (_update)
             # kx_clear alone rearms assoc.lua's placeholder on update_notifier.
             if ENGINE.property(self.sess, "kinfx_assoc_code"):
                 ENGINE.key(self.sess, IBus.KEY_Escape, 0)
             ENGINE.clear(self.sess)
             ENGINE.commit(self.sess)  # drop: clearing flushes held top-outs, already in that preedit
+            ENGINE.flush(self.sess)
         else:
             # Native unavailable (failed-latched rebuild): the owner is still
             # finalizing this field, so revoke its idle routing reservation the
@@ -200,6 +227,8 @@ class KxEngine(IBus.Engine):
     def do_destroy(self):
         # Release the owner's native session and unregister it from the engine on teardown.
         if self.sess:
+            if ENGINE.alive(self.sess):
+                ENGINE.flush(self.sess)
             ENGINE.destroy(self.sess)
             self.sess = 0
 

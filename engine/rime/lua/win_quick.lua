@@ -153,8 +153,9 @@ local function save_history(st)
   if not path then
     return
   end
-  -- Atomic write via temp file + rename so crashes never truncate history to 0 bytes.
-  local tmp = path .. ".tmp"
+  -- Atomic write via unique temp file + rename (handling Windows EEXIST) so crashes never truncate history.
+  local uniq = tostring(st):gsub("[^A-Za-z0-9]", "") .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
+  local tmp = path .. "." .. uniq .. ".tmp"
   local f = io.open(tmp, "w")
   if not f then
     return
@@ -169,12 +170,20 @@ local function save_history(st)
     end
     if not ok then break end
   end
-  f:close()
-  if ok then
-    os.rename(tmp, path)
-    st.history_dirty = false
-    st.history_dirty_count = 0
-    st.history_last_save = os.time()
+  local closed = f:close()
+  if ok and closed then
+    local renamed = os.rename(tmp, path)
+    if not renamed then
+      os.remove(path)
+      renamed = os.rename(tmp, path)
+    end
+    if renamed then
+      st.history_dirty = false
+      st.history_dirty_count = 0
+      st.history_last_save = os.time()
+    else
+      os.remove(tmp)
+    end
   else
     os.remove(tmp)
   end
@@ -411,27 +420,8 @@ local function note_select_key(env, ctx, repr)
   if not ctx:has_menu() then
     return
   end
-  local st = state_for(env)
   local code = ctx.input or ""
   if code == "" then
-    code = st.pending_code
-  end
-  if hot_active(ctx) then
-    local n = nil
-    if digit then
-      n = tonumber(digit)
-    elseif repr == "Return" or repr == "KP_Enter" then
-      local seg = segment_of(ctx)
-      local idx = seg and seg.selected_index or 0
-      if idx < 0 then
-        idx = 0
-      end
-      n = (idx % page_size_of(env)) + 1
-    end
-    local text = n and st.hot_slots[n] or nil
-    if text then
-      note_history(env, code, text)
-    end
     return
   end
   local seg = segment_of(ctx)
@@ -439,9 +429,12 @@ local function note_select_key(env, ctx, repr)
     return
   end
   local ps = page_size_of(env)
-  -- Only multi-page 1-2 letter Quick codes can ever open the hot wrap page;
-  -- skip disk/memory churn for single-page codes and 3+ letter phrases.
-  if #code > 2 or not is_multi(seg, ps) then
+  if digit and tonumber(digit) > ps then
+    return
+  end
+  if not hot_active(ctx) and (#code > 2 or not is_multi(seg, ps)) then
+    -- Only multi-page 1-2 letter Quick codes can ever open the hot wrap page;
+    -- skip disk/memory churn for single-page codes and 3+ letter phrases.
     return
   end
   local start = page_start_of(seg, ps)
@@ -468,8 +461,15 @@ local function processor_init(env)
   -- normal list. The option is not saved (not in switches), so this only
   -- resets the session flag.
   env.expand_conn = env.engine.context.update_notifier:connect(function(ctx)
-    if (ctx.input or "") == "" and ctx:get_option(EXPAND_OPTION) then
-      ctx:set_option(EXPAND_OPTION, false)
+    if (ctx.input or "") == "" then
+      if ctx:get_option(EXPAND_OPTION) then
+        ctx:set_option(EXPAND_OPTION, false)
+      end
+      if (ctx:get_property(VIEW_PROP) or "") ~= "" then
+        ctx:set_property(VIEW_PROP, "")
+        ctx:set_property(HOT_INPUT_PROP, "")
+        ctx:set_property(HOT_RETURN_PROP, "")
+      end
     end
   end)
   -- Shell triggers atomic history flush on deactivate/sleep/terminate.
@@ -643,10 +643,16 @@ local function yield_hot(env, ctx, list)
   local slots = {}
   local seen = {}
   for _, entry in ipairs(user_dict_texts(env, code)) do
-    push_slot(slots, seen, ps, entry.text, HIST_COMMENT, find_cand(list, entry.text))
+    local orig = find_cand(list, entry.text)
+    if orig then
+      push_slot(slots, seen, ps, entry.text, HIST_COMMENT, orig)
+    end
   end
   for _, entry in ipairs(sorted_history(env, code)) do
-    push_slot(slots, seen, ps, entry.text, HIST_COMMENT, find_cand(list, entry.text))
+    local orig = find_cand(list, entry.text)
+    if orig then
+      push_slot(slots, seen, ps, entry.text, HIST_COMMENT, orig)
+    end
   end
   for _, cand in ipairs(list) do
     if #slots >= ps then
@@ -654,18 +660,8 @@ local function yield_hot(env, ctx, list)
     end
     push_slot(slots, seen, ps, cand.text, FILL_COMMENT, cand)
   end
-  local seg = segment_of(ctx)
-  local start_i = seg and seg.start or 0
-  local end_i = seg and seg._end or #code
-  local st = state_for(env)
-  st.hot_slots = {}
   for _, slot in ipairs(slots) do
-    st.hot_slots[#st.hot_slots + 1] = slot.text
-    if slot.orig then
-      yield(ShadowCandidate(slot.orig, "win_hot", slot.text, slot.comment))
-    else
-      yield(Candidate("phrase", start_i, end_i, slot.text, slot.comment))
-    end
+    yield(ShadowCandidate(slot.orig, "win_hot", slot.text, slot.comment))
   end
 end
 

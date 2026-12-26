@@ -38,5 +38,15 @@ set KX_USER=%TEMP%\kx-selftest-%RANDOM%
 mkdir "%KX_USER%"
 out\kx-selftest.exe || exit /b 1
 set KX_USER=
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q installer.iss || exit /b 1
+set "ISCC="
+for %%I in (
+  "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+  "C:\Program Files\Inno Setup 6\ISCC.exe"
+  "%LOCALAPPDATA%\Programs\Inno\ISCC.exe"
+) do if exist %%I set "ISCC=%%~I"
+if not defined ISCC (
+  echo Inno Setup ISCC.exe not found >&2
+  exit /b 1
+)
+"%ISCC%" /Q installer.iss || exit /b 1
 dir /b out\*.exe

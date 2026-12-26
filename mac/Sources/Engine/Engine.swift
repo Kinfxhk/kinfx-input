@@ -77,7 +77,7 @@ final class Engine {
   func prepareUserDir() throws {
     let fm = FileManager.default
     try fm.createDirectory(atPath: userDir + "/log", withIntermediateDirectories: true)
-    let bundleVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.15"
+    let bundleVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.16"
     let verStampPath = userDir + "/.bundle-version"
     let prevVer = try? String(contentsOfFile: verStampPath, encoding: .utf8)
     let upgraded = (prevVer != bundleVer)
@@ -126,7 +126,7 @@ final class Engine {
 
   func start() throws {
     try prepareUserDir()
-    let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.15"
+    let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.16"
     kx_set_version(ver)
     kx_set_min_log_level(Trace.isEnabled ? 1 : 2)
     started = kx_start(sharedDir, userDir, userDir + "/log", 0) != 0
