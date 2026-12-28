@@ -130,9 +130,14 @@ final class CandidatePanel {
     let pageLabelWidth: CGFloat
   }
 
-  private func layout(for v: RimeView, caret: NSRect, vertical: Bool, preferAbove: Bool?) -> Layout? {
+  private func layout(for v: RimeView, caret rawCaret: NSRect, vertical: Bool, preferAbove: Bool?) -> Layout? {
+    let screens = NSScreen.screens.map(\.visibleFrame)
     guard !v.candidates.isEmpty,
-          let screen = CandidatePanelGeometry.screen(for: caret, in: NSScreen.screens.map(\.visibleFrame)) else {
+          CandidatePanelGeometry.screen(for: rawCaret, in: screens) != nil else {
+      return nil
+    }
+    let caret = CandidatePanelGeometry.normalizeCaret(rawCaret, in: screens)
+    guard let screen = CandidatePanelGeometry.screen(for: caret, in: screens) else {
       return nil
     }
     let items: [(text: String, comment: String)] = v.candidates.map {
@@ -289,27 +294,35 @@ final class CandidatePanel {
     }
 
     currentOwner = owner
-    lockedAbove = layout.frame.minY >= caret.maxY
-    lockedCaretY = caret.minY
+    let normalizedCaret = CandidatePanelGeometry.normalizeCaret(caret, in: NSScreen.screens.map(\.visibleFrame))
+    lockedAbove = layout.frame.minY >= normalizedCaret.maxY
+    lockedCaretY = normalizedCaret.minY
     window.ignoresMouseEvents = false
     window.setFrame(layout.frame, display: true)
     window.orderFront(nil)
     refreshTimer?.invalidate()
     refreshTimer = nil
     if let refreshCaret = refreshCaret {
-      var lastCaret = caret
+      var lastCaret = normalizedCaret
       // Query only the same active IMK client while candidates are visible.
       // No global keyboard/mouse/clipboard monitor and no engine/marked-text work.
       let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
         guard let self = self, self.refreshTimer === timer else { return }
-        let updated = refreshCaret()
+        let rawUpdated = refreshCaret()
         // The client query may reenter show/hide. A cancelled timer must not
         // apply its result to the replacement presentation, even for one owner.
         guard self.refreshTimer === timer else { return }
-        guard self.window.isVisible, let updated = updated,
-              let screen = CandidatePanelGeometry.screen(for: updated, in: NSScreen.screens.map(\.visibleFrame)),
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        guard self.window.isVisible, let rawUpdated = rawUpdated,
+              CandidatePanelGeometry.screen(for: rawUpdated, in: screens) != nil else {
+          self.hide(); return
+        }
+        let updated = CandidatePanelGeometry.normalizeCaret(rawUpdated, in: screens)
+        let sameLine = self.lockedCaretY.map { abs($0 - updated.minY) < 2 } == true
+        let prefer = sameLine ? self.lockedAbove : nil
+        guard let screen = CandidatePanelGeometry.screen(for: updated, in: screens),
               let frame = CandidatePanelGeometry.frame(caret: updated, size: self.window.frame.size, screen: screen,
-                                                       preferAbove: self.lockedAbove) else {
+                                                       preferAbove: prefer) else {
           self.hide(); return
         }
         if updated != lastCaret {

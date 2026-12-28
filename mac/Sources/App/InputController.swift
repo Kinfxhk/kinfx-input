@@ -304,39 +304,137 @@ final class KINFXInputController: IMKInputController {
   }
 
   private func setMarked(_ client: IMKTextInput, _ text: String, cursor: Int) {
-    if text == lastMarkedText && cursor == lastMarkedCursor && hasMarked == !text.isEmpty {
+    let utf16Len = text.utf16.count
+    let clampedCursor = utf16Len == 0 ? 0 : min(max(cursor, 0), utf16Len)
+    if text == lastMarkedText && clampedCursor == lastMarkedCursor && hasMarked == (utf16Len > 0) {
       return
     }
-    let attrs = mark(forStyle: kTSMHiliteSelectedRawText, at: NSRange(location: 0, length: 0)) as? [NSAttributedString.Key: Any] ?? [:]
-    let pre = NSAttributedString(string: text, attributes: attrs)
-    client.setMarkedText(pre, selectionRange: NSRange(location: cursor, length: 0),
-                         replacementRange: NSRange(location: NSNotFound, length: 0))
-    hasMarked = !text.isEmpty
+    if utf16Len == 0 {
+      client.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+    } else {
+      // Use kTSMHiliteNoHilite with the exact UTF-16 range so clients receive a
+      // valid NSMarkedClauseSegment without a forced underline attribute. Browsers
+      // on dark-mode sites (e.g. X.com) can paint composition underlines across
+      // the bottom of Latin glyphs when NSUnderlineStyle/NSUnderlineColor are set,
+      // while passing the exact fullRange keeps the composition caret cleanly at
+      // the end of the marked text.
+      let fullRange = NSRange(location: 0, length: utf16Len)
+      let attrs = mark(forStyle: kTSMHiliteNoHilite, at: fullRange) as? [NSAttributedString.Key: Any] ?? [:]
+      let pre = NSAttributedString(string: text, attributes: attrs)
+      client.setMarkedText(pre, selectionRange: NSRange(location: clampedCursor, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+    hasMarked = utf16Len > 0
     lastMarkedText = text
-    lastMarkedCursor = cursor
+    lastMarkedCursor = clampedCursor
+  }
+
+  /// Minimum vertical exclusion height for the active text line so above-line
+  /// candidate panels never cover text when a client reports a 0pt or tiny
+  /// (e.g. 1–12pt) caret/baseline rectangle.
+  static let minimumCaretLineHeight: CGFloat = 24
+
+  private static func isUsableRawCaret(_ r: NSRect) -> Bool {
+    guard r.origin.x.isFinite && r.origin.y.isFinite &&
+          r.size.width.isFinite && r.size.height.isFinite &&
+          r.size.width >= 0 && r.size.height >= 0 else { return false }
+    return r.size.height > 0 || r.origin != .zero
+  }
+
+  private static func fontLineHeight(from attrs: [AnyHashable: Any]?) -> CGFloat? {
+    guard let attrs else { return nil }
+    let font = (attrs[NSAttributedString.Key.font] as? NSFont) ?? (attrs["NSFont"] as? NSFont)
+    guard let font else { return nil }
+    let h = ceil(font.ascender - font.descender + font.leading)
+    return (h.isFinite && h > 0) ? min(h, 120) : nil
+  }
+
+  static func normalizeCaretRect(_ rect: NSRect, fontLineHeight: CGFloat? = nil, screens: [NSRect]) -> NSRect {
+    guard rect.origin.x.isFinite && rect.origin.y.isFinite &&
+          rect.size.width.isFinite && rect.size.height.isFinite &&
+          rect.size.width >= 0 && rect.size.height >= 0 else { return rect }
+    let fontFloor: CGFloat = {
+      guard let h = fontLineHeight, h.isFinite, h > 0 else { return 0 }
+      return min(ceil(h), 120)
+    }()
+    let minHeight = max(minimumCaretLineHeight, fontFloor)
+    // Some custom/Terminal/Electron/Qt/Web clients return a valid on-screen
+    // point with height 0, or a tiny 1–12pt baseline/underline rect. Expand
+    // upward while preserving minY so below-line placement stays exact and
+    // above-line placement always clears the entire text line.
+    if rect.size.height == 0 {
+      guard rect.origin != .zero else { return rect }
+      let normalized = NSRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: minHeight)
+      if screens.contains(where: { $0.intersects(normalized.insetBy(dx: -2, dy: -2)) }) {
+        return normalized
+      }
+      return rect
+    }
+    if rect.size.height < minHeight {
+      return NSRect(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: minHeight)
+    }
+    return rect
   }
 
   /// Resolves a usable caret rectangle even when preedit is empty (association
-  /// menu) or when a client transiently returns a zero-height / zero rect.
-  private func resolveCaret(for client: IMKTextInput) -> NSRect {
+  /// menu) or when a client transiently returns a zero-/tiny-height or wrapped rect.
+  func resolveCaret(for client: IMKTextInput) -> NSRect {
     var rect = NSRect.zero
+    var attrs: [AnyHashable: Any]?
     if hasMarked {
-      client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+      attrs = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+      let utf16Len = lastMarkedText.utf16.count
+      if utf16Len > 1 {
+        let cursorEnd = lastMarkedCursor > 0 ? min(lastMarkedCursor, utf16Len) - 1 : utf16Len - 1
+        if cursorEnd > 0 {
+          var endRect = NSRect.zero
+          let endAttrs = client.attributes(forCharacterIndex: cursorEnd, lineHeightRectangle: &endRect)
+          if Self.isUsableRawCaret(endRect) {
+            if !Self.isUsableRawCaret(rect) {
+              rect = endRect
+              attrs = endAttrs
+            } else if abs(endRect.minY - rect.minY) > 8 {
+              // Marked text wrapped to another line: anchor on the active cursor's line
+              // so a below-caret panel never covers the wrapped line being typed.
+              rect = endRect
+              attrs = endAttrs
+            } else {
+              // Same line: keep stable start X, union vertical span (recovering full height
+              // if char 0 returned a collapsed 1pt rect while endRect returned line height),
+              // and span horizontal width so side-placement fallback clears the whole preedit.
+              let minY = min(rect.minY, endRect.minY)
+              let maxY = max(rect.maxY, endRect.maxY)
+              let spanW: CGFloat = (endRect.minX >= rect.minX && endRect.maxX - rect.minX <= 600)
+                ? max(rect.width, endRect.maxX - rect.minX)
+                : max(0, rect.width)
+              rect = NSRect(x: rect.minX, y: minY, width: spanW, height: max(0, maxY - minY))
+              if Self.fontLineHeight(from: attrs) == nil { attrs = endAttrs }
+            }
+          }
+        }
+      }
     } else {
-      let sel = client.selectedRange()
-      let idx = (sel.location != NSNotFound && sel.location >= 0) ? sel.location : 0
-      client.attributes(forCharacterIndex: idx, lineHeightRectangle: &rect)
-      if rect == .zero && idx != 0 {
-        client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+      // Per IMKTextInput contract, when there is no inline session index 0
+      // queries the current selection. Fall back to selectedRange().location
+      // only for clients that return .zero for index 0.
+      attrs = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+      if !Self.isUsableRawCaret(rect) {
+        let sel = client.selectedRange()
+        if sel.location != NSNotFound && sel.location > 0 {
+          var selRect = NSRect.zero
+          let selAttrs = client.attributes(forCharacterIndex: sel.location, lineHeightRectangle: &selRect)
+          if Self.isUsableRawCaret(selRect) {
+            rect = selRect
+            attrs = selAttrs
+          }
+        }
       }
     }
-    // Some custom/Terminal/Electron clients return a valid on-screen point with height 0.
-    if rect.size.height == 0 && rect.origin != .zero && rect.origin.x.isFinite && rect.origin.y.isFinite {
-      let normalized = NSRect(x: rect.origin.x, y: rect.origin.y, width: max(0, rect.size.width), height: 20)
-      if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(normalized.insetBy(dx: -2, dy: -2)) }) {
-        rect = normalized
-      }
-    }
+    let rawRect = rect
+    let screens = NSScreen.screens.map(\.visibleFrame)
+    rect = Self.normalizeCaretRect(rect, fontLineHeight: Self.fontLineHeight(from: attrs), screens: screens)
+    Trace.log("  caret raw=\(rawRect) resolved=\(rect)")
     if rect.size.height > 0 && rect.origin.x.isFinite && rect.origin.y.isFinite {
       lastValidCaret = rect
       return rect
@@ -420,6 +518,7 @@ final class KINFXInputController: IMKInputController {
   override func mouseDown(onCharacterIndex index: Int, coordinate point: NSPoint,
                           withModifier flags: Int, continueTracking keepTracking: UnsafeMutablePointer<ObjCBool>!,
                           client sender: Any!) -> Bool {
+    lastValidCaret = nil
     if let client = sender as? IMKTextInput, hasActiveInteraction() {
       blur(client)
     }

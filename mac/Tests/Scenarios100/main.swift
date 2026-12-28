@@ -193,6 +193,16 @@ check(typeEng("hello ") == "hello ", "English word + Space -> hello ")
 check(typeEng("hello world ") == "hello world ", "English sentence -> hello world ")
 check(typeEng("openai ") == "OpenAI ", "brand auto-case openai -> OpenAI ")
 check(typeEng("iphone ") == "iPhone ", "brand auto-case iphone -> iPhone ")
+check(typeEng("ios ") == "iOS ", "brand auto-case ios -> iOS ", typeEng("ios "))
+check(typeEng("typescript ") == "TypeScript ", "brand auto-case typescript -> TypeScript ", typeEng("typescript "))
+check(typeEng("airdrop ") == "AirDrop ", "brand auto-case airdrop -> AirDrop ", typeEng("airdrop "))
+check(typeEng("swiftui ") == "SwiftUI ", "brand auto-case swiftui -> SwiftUI ", typeEng("swiftui "))
+check(typeEng("telegram ") == "Telegram ", "brand auto-case telegram -> Telegram ", typeEng("telegram "))
+check(typeEng("xauusd ") == "XAUUSD ", "brand auto-case xauusd -> XAUUSD ", typeEng("xauusd "))
+check(typeEng("ssh ") == "ssh ", "CLI command ssh stays lowercase", typeEng("ssh "))
+check(typeEng("apple ") == "apple ", "common word apple stays lowercase", typeEng("apple "))
+check(typeEng("cursor ") == "cursor ", "common word cursor stays lowercase", typeEng("cursor "))
+check(typeEng("mtr1") == "一落", "HK phrase mtr1 stays 一落", typeEng("mtr1"))
 check(typeEng("adsense ") == "AdSense ", "brand auto-case adsense -> AdSense ")
 check(typeEng("git ") == "git ", "CLI command git stays lowercase", typeEng("git "))
 check(typeEng("hkd ") == "HKD ", "HK finance acronym hkd -> HKD ", typeEng("hkd "))
@@ -461,6 +471,150 @@ do {
         "CandidatePanel sets .canJoinAllSpaces + .fullScreenAuxiliary for Fullscreen & Stage Manager")
   check(panelSrc.contains("NSVisualEffectView") && panelSrc.contains("rowPool"),
         "CandidatePanel uses native NSVisualEffectView vibrancy + view pooling")
+  // - Marked text for 4-letter English preedit ("this") uses kTSMHiliteNoHilite
+  //   (valid NSMarkedClauseSegment, no underline bar slicing through glyphs)
+  //   with exact range (0, 4) and end caret (4, 0).
+  final class MarkedSpyClient: QAClient {
+    var lastMarkedAttr: NSAttributedString?
+    var lastMarkedSel = NSRange(location: NSNotFound, length: 0)
+    override func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+      lastMarkedAttr = string as? NSAttributedString
+      lastMarkedSel = selectionRange
+      super.setMarkedText(string, selectionRange: selectionRange, replacementRange: replacementRange)
+    }
+  }
+  let spyClient = MarkedSpyClient(frame: NSRect(x: 0, y: 0, width: 800, height: 200))
+  let spyCtrl = KINFXInputController(server: nil, delegate: nil, client: nil)!
+  for ch in "this" {
+    let kc = keyMap[ch] ?? 0
+    let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                              windowNumber: 0, context: nil, characters: String(ch),
+                              charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: kc)!
+    _ = spyCtrl.handle(ev, client: spyClient)
+  }
+  let mRange = spyClient.markedRange()
+  let sRange = spyClient.selectedRange()
+  let mAttrs = spyClient.lastMarkedAttr?.attributes(at: 0, effectiveRange: nil) ?? [:]
+  let hasUnderline = mAttrs[.underlineStyle] != nil || mAttrs[.underlineColor] != nil
+  let hasClause = mAttrs[.markedClauseSegment] != nil
+  check(spyClient.hasMarkedText() && mRange == NSRange(location: 0, length: 4)
+        && sRange == NSRange(location: 4, length: 0) && spyClient.lastMarkedSel == NSRange(location: 4, length: 0),
+        "marked text 'this' has exact range (0,4) and caret (4,0)", "marked=\(mRange) sel=\(sRange) passed=\(spyClient.lastMarkedSel)")
+  check(!hasUnderline && hasClause,
+        "marked text omits underline attributes while preserving NSMarkedClauseSegment", "attrs=\(mAttrs)")
+  spyCtrl.deactivateServer(spyClient)
+
+  // - Caret resolution prevents candidate panel from covering active text when a
+  //   client returns tiny (1pt) or 0pt line heights, wraps multi-char preedit onto
+  //   a lower line, or reports larger font metrics; and queries index 0 first when
+  //   no marked text is active (association menu).
+  final class CaretSpyClient: NSObject, IMKTextInput {
+    let base = QAClient(frame: NSRect(x: 0, y: 0, width: 800, height: 200))
+    var rectByIndex: [Int: NSRect] = [:]
+    var attrsByIndex: [Int: [NSAttributedString.Key: Any]] = [:]
+    var queriedIndices: [Int] = []
+    func insertText(_ string: Any!, replacementRange: NSRange) { base.insertText(string, replacementRange: replacementRange) }
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+      base.setMarkedText(string, selectionRange: selectionRange, replacementRange: replacementRange)
+    }
+    func selectedRange() -> NSRange { base.selectedRange() }
+    func markedRange() -> NSRange { base.markedRange() }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { base.attributedSubstring(from: range) }
+    func length() -> Int { base.length() }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int {
+      base.characterIndex(for: point, tracking: mappingMode, inMarkedRange: inMarkedRange)
+    }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: UnsafeMutablePointer<NSRect>!) -> [AnyHashable: Any]! {
+      queriedIndices.append(index)
+      if let r = rectByIndex[index] {
+        lineRect.pointee = r
+      } else {
+        lineRect.pointee = .zero
+      }
+      return attrsByIndex[index] ?? [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { base.validAttributesForMarkedText() }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) { base.overrideKeyboard(withKeyboardNamed: keyboardUniqueName) }
+    func selectMode(_ modeIdentifier: String!) { base.selectMode(modeIdentifier) }
+    func supportsUnicode() -> Bool { base.supportsUnicode() }
+    func bundleIdentifier() -> String! { base.bundleIdentifier() }
+    func windowLevel() -> CGWindowLevel { base.windowLevel() }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { base.supportsProperty(property) }
+    func uniqueClientIdentifierString() -> String! { base.uniqueClientIdentifierString() }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { base.string(from: range, actualRange: actualRange) }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect {
+      base.firstRect(forCharacterRange: aRange, actualRange: actualRange)
+    }
+  }
+  let vis = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
+  // 1) Tiny 1pt height near bottom of screen (exact repro of Electron/Qt/Web overlap)
+  let tinyClient = CaretSpyClient()
+  let rawBottom = NSRect(x: vis.minX + 244, y: vis.minY + 18, width: 0, height: 1)
+  tinyClient.rectByIndex = [0: rawBottom, 6: NSRect(x: vis.minX + 330, y: vis.minY + 18, width: 0, height: 1)]
+  let tinyCtrl = KINFXInputController(server: nil, delegate: nil, client: nil)!
+  for ch in "account" {
+    let kc = keyMap[ch] ?? 0
+    let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                              windowNumber: 0, context: nil, characters: String(ch),
+                              charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: kc)!
+    _ = tinyCtrl.handle(ev, client: tinyClient)
+  }
+  let resolvedTiny = tinyCtrl.resolveCaret(for: tinyClient)
+  let placedAbove = CandidatePanelGeometry.frame(caret: resolvedTiny, size: NSSize(width: 220, height: 40),
+                                                 screen: vis, preferAbove: true)
+  check(resolvedTiny.minY == rawBottom.minY && resolvedTiny.height >= KINFXInputController.minimumCaretLineHeight
+        && resolvedTiny.minX == rawBottom.minX && resolvedTiny.width >= 80,
+        "resolveCaret expands 1pt caret upward and spans preedit width", "resolved=\(resolvedTiny)")
+  check(placedAbove != nil && placedAbove!.minY >= rawBottom.minY + KINFXInputController.minimumCaretLineHeight + CandidatePanelGeometry.gap,
+        "above-placed panel clears entire active line for 1pt caret", "panel=\(String(describing: placedAbove))")
+  tinyCtrl.deactivateServer(tinyClient)
+
+  // 2) Zero-height on-screen caret with 30pt font attribute
+  let fontClient = CaretSpyClient()
+  let bigFont = NSFont.systemFont(ofSize: 30)
+  let expectedFontH = ceil(bigFont.ascender - bigFont.descender + bigFont.leading)
+  fontClient.rectByIndex = [0: NSRect(x: vis.midX, y: vis.minY + 24, width: 0, height: 0)]
+  fontClient.attrsByIndex = [0: [.font: bigFont]]
+  let fontCtrl = KINFXInputController(server: nil, delegate: nil, client: nil)!
+  let aEv = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                             windowNumber: 0, context: nil, characters: "a",
+                             charactersIgnoringModifiers: "a", isARepeat: false, keyCode: keyMap["a"]!)!
+  _ = fontCtrl.handle(aEv, client: fontClient)
+  let resolvedFont = fontCtrl.resolveCaret(for: fontClient)
+  check(resolvedFont.height >= expectedFontH && resolvedFont.minY == vis.minY + 24,
+        "resolveCaret respects larger NSFont line height on zero-height caret", "resolved=\(resolvedFont) fontH=\(expectedFontH)")
+  fontCtrl.deactivateServer(fontClient)
+
+  // 3) Wrapped multi-character preedit anchors on active lower line (never covers wrapped text)
+  let wrapClient = CaretSpyClient()
+  wrapClient.rectByIndex = [
+    0: NSRect(x: vis.minX + 700, y: vis.midY + 24, width: 0, height: 18),
+    6: NSRect(x: vis.minX + 120, y: vis.midY, width: 0, height: 18),
+  ]
+  let wrapCtrl = KINFXInputController(server: nil, delegate: nil, client: nil)!
+  for ch in "account" {
+    let kc = keyMap[ch] ?? 0
+    let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                              windowNumber: 0, context: nil, characters: String(ch),
+                              charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: kc)!
+    _ = wrapCtrl.handle(ev, client: wrapClient)
+  }
+  let resolvedWrap = wrapCtrl.resolveCaret(for: wrapClient)
+  check(resolvedWrap.minY == vis.midY && resolvedWrap.minX == vis.minX + 120,
+        "wrapped preedit anchors on cursor's lower line instead of earlier wrapped line", "resolved=\(resolvedWrap)")
+  wrapCtrl.deactivateServer(wrapClient)
+
+  // 4) Non-marked (association menu) queries index 0 first per IMKTextInput contract
+  let assocClient = CaretSpyClient()
+  assocClient.base.string = String(repeating: "測試", count: 30)
+  assocClient.base.setSelectedRange(NSRange(location: 60, length: 0))
+  assocClient.rectByIndex = [0: NSRect(x: vis.midX, y: vis.midY, width: 0, height: 20)]
+  let assocCtrl = KINFXInputController(server: nil, delegate: nil, client: nil)!
+  let resolvedAssoc = assocCtrl.resolveCaret(for: assocClient)
+  check(assocClient.queriedIndices.first == 0 && resolvedAssoc.minY == vis.midY && resolvedAssoc.height >= KINFXInputController.minimumCaretLineHeight,
+        "non-marked caret resolution queries index 0 first", "queried=\(assocClient.queriedIndices) resolved=\(resolvedAssoc)")
+  assocCtrl.deactivateServer(assocClient)
 }
 
 print("SCENARIOS100 checks=\(checks) failures=\(failures)")

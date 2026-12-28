@@ -494,6 +494,26 @@ end
 
 local KEYCODE = { Shift_L = 0xffe1, Shift_R = 0xffe2, Caps_Lock = 0xffe5 }
 
+-- Unambiguous brand names whose lowercase form also exists in SCOWL (kinfx_en):
+-- CamelCase entries in kinfx_en_names.txt (TypeScript, AirDrop, AirPlay, iOS,
+-- macOS, eSIM...) plus a small curated brand set override the lowercase SCOWL
+-- entry, while ordinary English words (apple, google, word, edge, cursor,
+-- react, slack, zoom, final, logic, resolve...) keep their lowercase form.
+local BRAND_OVERRIDE = {
+  telegram = true, bitcoin = true, grok = true,
+  android = true, twitter = true, adobe = true,
+}
+local function curated_override(env, raw)
+  local name = env.names[raw]
+  if not name or name == raw then
+    return nil
+  end
+  if name:find("^[a-z].*%u") or name:find("^%u.*[a-z].*%u") or BRAND_OVERRIDE[raw] then
+    return name
+  end
+  return nil
+end
+
 -- Space may commit this word: a common (lowercase) word, a listed extra such
 -- as Gmail, or a capitalized SCOWL entry of 4+ letters that is not unsafe
 -- (English, December, NASA). Proper nouns shorter than 4 stay on Left Shift.
@@ -507,6 +527,10 @@ local function space_text(env, raw)
       return raw
     end
     return nil
+  end
+  local brand = curated_override(env, raw)
+  if brand then
+    return brand
   end
   local text, lower = word_text(env.en_mem, raw)
   -- An ordinary lowercase word stays lowercase (word, apple, edge); the
@@ -554,10 +578,15 @@ local function sucheng_pairs(env, raw)
   return table.concat(out)
 end
 
--- Left Shift form: same rule (lowercase word first, then the names list).
+-- Left Shift form: same rule (curated unambiguous brands, then lowercase word,
+-- then the names list).
 local function shift_text(env, raw)
   if env.engine.context:get_property("kinfx_at_tail") == "1" then
     return raw
+  end
+  local brand = curated_override(env, raw)
+  if brand then
+    return brand
   end
   local text, lower = word_text(env.en_mem, raw)
   if lower then

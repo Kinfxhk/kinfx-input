@@ -5,6 +5,36 @@ import Foundation
 /// candidates at an unrelated application's origin.
 enum CandidatePanelGeometry {
   static let gap: CGFloat = 4
+  /// Minimum vertical exclusion height reserved for the active text line so
+  /// above-line placement never covers text when a client reports a 0pt or
+  /// tiny (e.g. 1–12pt) caret/baseline rectangle.
+  static let minimumLineHeight: CGFloat = 24
+
+  /// Expands zero- or undersized-height caret rectangles upward while keeping
+  /// `minY` intact (so below-line placement is unchanged and above-line
+  /// placement clears the full line of text). Invalid/negative/off-desktop
+  /// rectangles are returned unchanged so `screen(for:in:)` still rejects them.
+  static func normalizeCaret(_ caret: CGRect, fontLineHeight: CGFloat? = nil, in screens: [CGRect]) -> CGRect {
+    guard finite(caret), caret.size.width >= 0, caret.size.height >= 0 else { return caret }
+    let fontFloor: CGFloat = {
+      guard let h = fontLineHeight, h.isFinite, h > 0 else { return 0 }
+      return min(ceil(h), 120)
+    }()
+    let minHeight = max(minimumLineHeight, fontFloor)
+    if caret.size.height == 0 {
+      guard caret.origin != .zero else { return caret }
+      let expanded = CGRect(x: caret.origin.x, y: caret.origin.y, width: caret.size.width, height: minHeight)
+      let validScreens = screens.filter { finite($0) && $0.width > 0 && $0.height > 0 }
+      guard validScreens.contains(where: { $0.intersects(expanded.insetBy(dx: -2, dy: -2)) }) else {
+        return caret
+      }
+      return expanded
+    }
+    if caret.size.height < minHeight {
+      return CGRect(x: caret.origin.x, y: caret.origin.y, width: caret.size.width, height: minHeight)
+    }
+    return caret
+  }
 
   static func screen(for caret: CGRect, in screens: [CGRect]) -> CGRect? {
     guard finite(caret), caret.size.width >= 0, caret.size.height > 0 else { return nil }

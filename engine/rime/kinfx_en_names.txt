@@ -197,12 +197,19 @@ CentOS	centos
 macOS	macos
 iPadOS	ipados
 watchOS	watchos
+tvOS	tvos
+visionOS	visionos
 Android	android
 iPhone	iphone
 iPad	ipad
 MacBook	macbook
 iMac	imac
 AirPods	airpods
+AirDrop	airdrop
+AirPlay	airplay
+SwiftUI	swiftui
+TestFlight	testflight
+eSIM	esim
 Xiaomi	xiaomi
 Huawei	huawei
 OPPO	oppo
@@ -354,7 +361,7 @@ GPU	gpu
 USB	usb
 PDF	pdf
 WiFi	wifi
-SSH	ssh
+ssh	ssh
 SSL	ssl
 TCP	tcp
 UDP	udp
@@ -491,8 +498,8 @@ pid	pid
 
 # Short English tokens whose first pair is a sucheng code
 mac	mac
-ios	ios
-ipod	ipod
+iOS	ios
+iPod	ipod
 imap	imap
 smtp	smtp
 www	www
@@ -626,6 +633,13 @@ CNY	cny
 JPY	jpy
 EUR	eur
 GBP	gbp
+HKMA	hkma
+XAUUSD	xauusd
+BTCUSD	btcusd
+EURUSD	eurusd
+cTrader	ctrader
+MT4	mt4
+MT5	mt5
 FPS	fps
 TSX	tsx
 JSX	jsx

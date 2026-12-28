@@ -284,6 +284,41 @@ if let window = app.windows.first(where: { $0.isVisible }) {
   check(!labels.contains { $0.contains("頁") }, "single page hides the pagination footer")
 } else { check(false, "single-page fixture visible") }
 panel.hide()
+// Tiny/zero caret heights near the bottom of the screen must expand upward to
+// clear the full active text line when flipping above (prevents panel covering text).
+for tinyH in [CGFloat(0.5), 1, 2, 4, 8, 12] {
+  let bottomCaret = NSRect(x: visible.midX, y: visible.minY + 18, width: 0, height: tinyH)
+  let norm = CandidatePanelGeometry.normalizeCaret(bottomCaret, in: [visible])
+  check(norm.minY == bottomCaret.minY && norm.height == CandidatePanelGeometry.minimumLineHeight,
+        "normalizeCaret expands tiny height=\(tinyH) upward without shifting minY")
+  if let window = show(ordinary, vertical: true, at: bottomCaret) {
+    let minClearY = bottomCaret.minY + CandidatePanelGeometry.minimumLineHeight + CandidatePanelGeometry.gap
+    check(window.frame.minY >= minClearY,
+          "9-row above-flipped panel clears full line for tiny caret height=\(tinyH) (panel.minY=\(window.frame.minY) >= \(minClearY))")
+  } else {
+    check(false, "tiny caret height=\(tinyH) near bottom places 9-row panel above")
+  }
+  // Shrinking to 1 candidate on the same line (e.g. a -> account) keeps side locked above and still clears full line.
+  if let window = show(["廿"], vertical: true, at: bottomCaret) {
+    let minClearY = bottomCaret.minY + CandidatePanelGeometry.minimumLineHeight + CandidatePanelGeometry.gap
+    check(window.frame.minY >= minClearY,
+          "1-row locked-above panel clears full line for tiny caret height=\(tinyH) (panel.minY=\(window.frame.minY) >= \(minClearY))")
+  } else {
+    check(false, "tiny caret height=\(tinyH) near bottom places 1-row panel above")
+  }
+  panel.hide()
+}
+let zeroOnScreen = NSRect(x: visible.midX, y: visible.minY + 30, width: 0, height: 0)
+let normZero = CandidatePanelGeometry.normalizeCaret(zeroOnScreen, fontLineHeight: 34, in: [visible])
+check(normZero.minY == zeroOnScreen.minY && normZero.height == 34,
+      "normalizeCaret expands zero-height on-screen caret using fontLineHeight")
+let tallCaret = NSRect(x: visible.midX, y: visible.minY + 30, width: 0, height: 36)
+check(CandidatePanelGeometry.normalizeCaret(tallCaret, in: [visible]) == tallCaret,
+      "normalizeCaret preserves already-tall caret heights")
+check(CandidatePanelGeometry.normalizeCaret(.zero, in: [visible]) == .zero,
+      "normalizeCaret leaves NSRect.zero invalid")
+check(CandidatePanelGeometry.normalizeCaret(NSRect(x: 1_000_000, y: 1_000_000, width: 0, height: 0), in: [visible]).height == 0,
+      "normalizeCaret leaves off-desktop zero-height caret invalid")
 var delayedCaret = NSRect.zero
 panel.show(movingView, below: delayedCaret, vertical: true, owner: ObjectIdentifier(ownerA), refreshCaret: { delayedCaret })
 check(!app.windows.contains { $0.isVisible }, "initially unplaceable caret keeps panel hidden")

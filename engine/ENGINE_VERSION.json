@@ -1,9 +1,9 @@
 {
   "source_repo": "Kinfxhk/kinfx-ime",
   "schema_version": "0.6.2",
-  "source_ref": "v0.6.2",
-  "source_commit": "eaccf30912e3b1ebd1426050906005bfa3a1b5ce",
-  "synced_at": "2026-12-26T12:35:47Z",
+  "source_ref": "main",
+  "source_commit": "b7e3cfc797cad00ee70ba42e0a7426baae79a559",
+  "synced_at": "2026-12-28T00:31:17Z",
   "overlay": [
     "remove punctuator/half_shape (delegated to engine/prelude/punctuation.yaml)",
     "set english/ascii_punct_default: true (half_shape ASCII, full_shape Chinese)",
@@ -19,7 +19,7 @@
     "engine/rime/kinfx_capture.txt": "8256539083ca5a5a",
     "engine/rime/kinfx_en.dict.yaml": "c603c91b2ac1ee9e",
     "engine/rime/kinfx_en.schema.yaml": "0b867c6062cb07f7",
-    "engine/rime/kinfx_en_names.txt": "72edf43e375a0b29",
+    "engine/rime/kinfx_en_names.txt": "3a6a9cd0c2dcc787",
     "engine/rime/kinfx_en_unsafe.txt": "414836eeecd192ac",
     "engine/rime/kinfx_hk_idioms.dict.yaml": "c1ea0b1dc4a3959d",
     "engine/rime/kinfx_hk_words.dict.yaml": "bf3d7458808f2783",
@@ -30,7 +30,7 @@
     "engine/rime/kinfx_quick.schema.yaml": "5405b3ad0f16f989",
     "engine/rime/kinfx_quick_phrase.dict.yaml": "39a8a9ff6079b738",
     "engine/rime/lua/assoc.lua": "973c4e1d48a8490b",
-    "engine/rime/lua/english_mix.lua": "9912feb6cf020410",
+    "engine/rime/lua/english_mix.lua": "bc263553e351a46c",
     "engine/rime/lua/phrase_mix.lua": "d6b6ca991cdbab2a",
     "engine/rime/lua/win_quick.lua": "2c4ada0d2f8242b8",
     "engine/rime/rime.lua": "f4289712ac09064c"
