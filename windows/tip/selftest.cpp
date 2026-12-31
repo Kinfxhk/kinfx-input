@@ -204,7 +204,7 @@ int main() {
     Check("en deserialization", typeIn(0, {"deserialization", " "}), "deserialization ");
     Check("en rsbuild", typeIn(0, {"rsbuild", " "}), "rsbuild ");
     Check("en APIKey", typeIn(0, {"APIKey", " "}), "APIKey ");
-    Check("en sha256", typeIn(0, {"sha256", " "}), "sha256 ");
+    Check("en sha256", typeIn(0, {"sha256", " "}), "SHA256 ");
     Check("en youtu.be", typeIn(0, {"youtu.be", " "}), "youtu.be ");
     Check("en APIvd1 -> API\xe5\xa5\xbd", typeIn(0, {"APIvd1"}), "API\xe5\xa5\xbd");
     {
