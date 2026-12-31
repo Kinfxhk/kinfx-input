@@ -6,7 +6,7 @@
 schema:
   schema_id: kinfx_quick
   name: KINFX 中英混打輸入法 · 速成
-  version: "0.6.2"
+  version: "0.6.3"
   author:
     - KINFX
     - 速成規則／碼表源流見 NOTICE（rime-quick / rime-cangjie）
@@ -154,13 +154,13 @@ english:
   # 5 個字母或以上（unknown_space_min）撳空白上屏，其餘撳左 Shift。高頻中文詞（chinese_held）
   # 仍然由空白翻頁，唔會被未知英文搶走。0＝關。
   hold_min: 3
-  hold_extra: 8
+  hold_extra: 32
   unknown_space_min: 5
   # v0.5.4 左 Shift 補救：開頭 rescue_min 個字母係英文／品牌名開頭，之後斷咗都再留 rescue_extra
-  # 個字母，撳左 Shift 就照字母上屏（adsense、zdrav）。空白、數字、其他鍵照 Windows 出中文，
-  # 只係頂字遲啲先上屏。0＝關（v0.5.3）。品牌名表：kinfx_names（Wikidata，約 5 千個）。
-  rescue_min: 2
-  rescue_extra: 8
+  # 個字母，撳左 Shift（或 5 字母以上未知詞撳空白）就照字母上屏，唔會中途爆中文頂字。
+  # 0＝關（v0.5.3）。品牌名表：kinfx_names（Wikidata，約 5 千個）。
+  rescue_min: 1
+  rescue_extra: 32
   # 打緊字撳 Ctrl+C／V／X：clear＝收起輸入（擺住嘅中文照上屏，字母唔要），快捷鍵交返程式；
   # keep＝v0.5.2（Ctrl+V 翻頁、Ctrl+C 冇反應）
   clipboard: clear

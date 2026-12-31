@@ -57,7 +57,7 @@ int kx_start(const char *shared_dir, const char *user_dir, const char *log_dir, 
   t.user_data_dir = saved_user_dir;
   t.distribution_name = "KINFX Input";
   t.distribution_code_name = "kinfx-input";
-  t.distribution_version = saved_version ? saved_version : "0.1.16";
+  t.distribution_version = saved_version ? saved_version : "0.1.17";
   t.app_name = "rime.kinfx-input";
   t.min_log_level = configured_min_log_level;
   t.log_dir = saved_log_dir;

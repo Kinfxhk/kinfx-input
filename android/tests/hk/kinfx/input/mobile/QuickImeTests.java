@@ -49,6 +49,8 @@ public final class QuickImeTests {
         run("testNumericFields", QuickImeTests::testNumericFields);
         run("testPasswordFieldsRawOnly", QuickImeTests::testPasswordFieldsRawOnly);
         run("testHotDictionarySwap", QuickImeTests::testHotDictionarySwap);
+        run("testCapitalizedAndJoinedEnglishNeverBouncesBackToSucheng",
+                QuickImeTests::testCapitalizedAndJoinedEnglishNeverBouncesBackToSucheng);
 
         System.out.println("Tests run: " + (passed + failed) + ", passed: " + passed + ", failed: " + failed);
         if (failed > 0) {
@@ -418,6 +420,39 @@ public final class QuickImeTests {
 
         engine.setDictionary(sampleDict());
         assertEquals(Arrays.asList("好", "她", "妹"), engine.getCandidates(), "candidates appear after async load");
+    }
+
+    private static void testCapitalizedAndJoinedEnglishNeverBouncesBackToSucheng() throws IOException {
+        QuickImeEngine engine = new QuickImeEngine(sampleDict());
+        String[] words = {
+            "Hi", "The", "Day", "GitHub", "WhatsApp", "LinkedIn", "iPhone",
+            "don't", "i'm", "it's", "e-mail", "user_id", "github.io", "apple.co.uk"
+        };
+        for (String w : words) {
+            engine.onStartInput(InputMode.TYPE_CLASS_TEXT);
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < w.length(); i++) {
+                char c = w.charAt(i);
+                QuickImeEngine.ActionResult r;
+                if (c >= 'A' && c <= 'Z') {
+                    engine.onShiftKey();
+                    r = engine.onLetterKey(Character.toLowerCase(c));
+                } else if (c >= 'a' && c <= 'z') {
+                    r = engine.onLetterKey(c);
+                } else {
+                    r = engine.onSymbolKey(String.valueOf(c));
+                }
+                if (r.commitText != null) out.append(r.commitText);
+            }
+            QuickImeEngine.ActionResult sp = engine.onSpaceKey();
+            if (sp.commitText != null) out.append(sp.commitText);
+            assertEquals(w + " ", out.toString(), "English word must stay intact: " + w);
+            assertEquals("", engine.getRawComposing(), "no leftover composing after Space: " + w);
+        }
+        // Normal Chinese resumes right after space
+        engine.onLetterKey('v');
+        engine.onLetterKey('d');
+        assertEquals(Arrays.asList("好", "她", "妹"), engine.getCandidates(), "Sucheng resumes after Space");
     }
 
     private static void assertTrue(boolean condition, String message) {

@@ -199,6 +199,14 @@ int main() {
     Check("email kinfx@gmail.com lowercase", typeIn(0, {"kinfx@gmail.com", " "}), "kinfx@gmail.com ");
     Check("email @openai lowercase", typeIn(0, {"@openai", " "}), "@openai ");
     Check("paged vd Space h tops out \xe5\xab\xbb", typeIn(0, {"vd", " ", "h"}), "\xe5\xab\xbb");
+    Check("en puzzle", typeIn(0, {"puzzle", " "}), "puzzle ");
+    Check("en buzzword", typeIn(0, {"buzzword", " "}), "buzzword ");
+    Check("en deserialization", typeIn(0, {"deserialization", " "}), "deserialization ");
+    Check("en rsbuild", typeIn(0, {"rsbuild", " "}), "rsbuild ");
+    Check("en APIKey", typeIn(0, {"APIKey", " "}), "APIKey ");
+    Check("en sha256", typeIn(0, {"sha256", " "}), "sha256 ");
+    Check("en youtu.be", typeIn(0, {"youtu.be", " "}), "youtu.be ");
+    Check("en APIvd1 -> API\xe5\xa5\xbd", typeIn(0, {"APIvd1"}), "API\xe5\xa5\xbd");
     {
       int c = 0;
       typeIn(1, {"vd", " "}, &c);  // composing Space still pages, it does not commit a space

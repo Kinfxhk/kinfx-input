@@ -270,7 +270,9 @@ local function with_guard(fn)
 end
 
 local function flush(env)
-  local text = S.pending
+  local pfx = env.cap_prefix or ""
+  env.cap_prefix = nil
+  local text = pfx .. S.pending
   local was = S.tracking
   reset()
   -- letters mode: the menu still carries the whole run as its preedit (aaka
@@ -348,7 +350,11 @@ local function v041_letter(env, ctx, ch)
     end
     local text = topout_text(ctx, input)
     if not text then
-      return false
+      if S.tracking then
+        text = pm.first_text(env.main, input) or input
+      else
+        return false
+      end
     end
     S.pending = S.pending .. text
     set_input(ctx, ch)
@@ -359,14 +365,15 @@ local function v041_letter(env, ctx, ch)
     return true
   end
   -- split_commit: first candidate of every complete pair, the rest stays.
+  -- Unmapped 2-letter pairs (sz/tz/xz/zz) have no Sucheng glyph: keep the
+  -- literal pair in pending so English runs (puzzle, pizza, buzzword, tzar)
+  -- never abort tracking and leak Chinese mid-word.
   local out = {}
   local i = 1
   while i + 1 <= #input do
-    local text = pm.first_text(env.main, input:sub(i, i + 1))
-    if not text then
-      return false
-    end
-    out[#out + 1] = text
+    local pair = input:sub(i, i + 1)
+    local text = pm.first_text(env.main, pair)
+    out[#out + 1] = text or pair
     i = i + 2
   end
   S.pending = S.pending .. table.concat(out)
@@ -420,7 +427,7 @@ end
 local function commit_word(env, ctx, text)
   reset()
   env.dot = nil
-  env.latin, env.latin_apos, env.camel_raw, env.camel_cap = nil, false, nil, nil
+  env.latin, env.latin_apos, env.camel_raw, env.camel_cap, env.cap_prefix = nil, false, nil, nil, nil
   with_guard(function() ctx:clear() end)
   -- 。 is only the held-dot sentinel here, never final English punctuation.
   if text and ascii_dot(env, ctx) then text = text:gsub("。", ".") end
@@ -461,9 +468,9 @@ for w in ("i don can won isn aren wasn weren doesn didn hasn haven hadn couldn w
 end
 
 -- After word + ".", letters stay Latin only while they spell a domain / file suffix
--- (openai.com, llama.cpp, node.js, gov.hk); otherwise "." was a full stop (hello.vd1 -> hello。好).
+-- (openai.com, llama.cpp, node.js, gov.hk, youtu.be); otherwise "." was a full stop (hello.vd1 -> hello。好).
 local DOT_SUFFIX, DOT_FULL = {}, {}
-for w in ("com net org io ai app dev co hk tw cn jp uk us sg au ca de fr kr me tv gg xyz info edu gov pro cloud so ly to js ts jsx tsx py rb go rs md txt json yaml yml toml cpp hpp c cc h m mm swift java kt cs php sql vue svelte lua sh html css xml csv pdf png jpg jpeg gif svg webp avif heic mp3 mp4 mov wav flac mkv zip tar gz bz2 xz dmg pkg exe dll deb apk ipa iso doc docx xls xlsx ppt pptx pages numbers key env lock log ini cfg conf plist icns"):gmatch("%a+") do
+for w in ("com net org io ai app dev co hk tw cn jp uk us sg au ca de fr kr me tv gg xyz info edu gov pro cloud so ly to be ch nl se no fi dk it es pt pl ru br mx in nz id my th vn ph mo cc im fm am is at cz eu wiki site tech shop blog news live page link work zone run build tools codes js ts jsx tsx mjs cjs mts cts py rb go rs md mdx txt json yaml yml toml cpp hpp c cc h m mm swift java kt cs php sql vue svelte lua sh html css scss sass less xml csv graphql gql proto prisma zig nim ex exs erl hs ml clj scala gradle cmake tf hcl nix wasm pdf png jpg jpeg gif svg webp avif heic mp3 mp4 mov wav flac mkv zip tar gz bz2 xz dmg pkg exe dll deb apk ipa iso whl rpm doc docx xls xlsx ppt pptx pages numbers key env lock log ini cfg conf plist icns bak tmp bin so dylib pem crt pub"):gmatch("%a+") do
   DOT_FULL[w] = true
   for i = 1, #w do
     DOT_SUFFIX[w:sub(1, i)] = true
@@ -471,7 +478,7 @@ for w in ("com net org io ai app dev co hk tw cn jp uk us sg au ca de fr kr me t
 end
 
 local UNIT_PREFIX, UNIT_FULL = {}, {}
-for w in ("cm mm km kg mg ml gb mb kb tb hz mhz ghz gbps mbps kbps px pt in ft lb oz ms ns ma kv rpm fps db wh mah dpi ppi st nd rd th am pm k p d g h s m v a w"):gmatch("%a+") do
+for w in ("cm mm km kg mg ml gb mb kb tb hz khz mhz ghz bps gbps mbps kbps tbps px pt vw vh em rem in ft lb oz ms us ns ma kv rpm fps db wh mah dpi ppi fa st nd rd th am pm k p d g h s m v a w"):gmatch("%a+") do
   UNIT_FULL[w] = true
   for i = 1, #w do
     UNIT_PREFIX[w:sub(1, i)] = true
@@ -601,14 +608,28 @@ local function shift_text(env, raw)
   return text
 end
 
--- An unknown word (raw ran past every kinfx_en prefix): Space commits the raw
--- letters once the word is long enough that Chinese typing rarely ends there.
+-- An unknown word (raw ran past every kinfx_en prefix), or a 6+ letter
+-- English/name prefix (acetyl, adolesce, accouterment, abkhasian): Space
+-- commits the raw letters once the word is long enough that Chinese typing
+-- rarely ends there. 5-letter prefixes (fogge 1 -> 炊圭水, giorj) stay Chinese.
 local unknown_len_ok
 local function unknown_space_ok(env, ctx)
-  return env.space_mode ~= "off" and #S.raw > S.known_en and env.unknown_space_min > 0
-    and env.hold_min > 0 and S.known_en >= env.hold_min
-    and #S.raw <= S.known_en + env.hold_extra
-    and unknown_len_ok(env, #S.raw) and not chinese_held(ctx)
+  if env.space_mode == "off" or env.unknown_space_min <= 0
+     or env.hold_min <= 0 or chinese_held(ctx) then
+    return false
+  end
+  local n = #S.raw
+  if not unknown_len_ok(env, n) then
+    return false
+  end
+  if n > S.known_en and S.known_en >= env.hold_min
+     and n <= S.known_en + env.hold_extra then
+    return true
+  end
+  if n >= 6 and S.known >= env.hold_min and n <= S.known + env.hold_extra then
+    return true
+  end
+  return false
 end
 
 -- Unknown words after an English start: Space once the run is long enough.
@@ -677,18 +698,17 @@ local function read_env(env)
   -- product names). 0 = off. Chinese output is still v0.4.1 for every key
   -- except Space / Left Shift on such a run.
   env.hold_min = config_int(config, "english/hold_min", 3)
-  env.hold_extra = config_int(config, "english/hold_extra", 8)
+  env.hold_extra = config_int(config, "english/hold_extra", 32)
   -- 5: modern 5–6 letter tokens (mkdir, prisma) commit on Space. A held Chinese
   -- phrase still pages (chinese_held). 0 = off.
   env.unknown_space_min = config_int(config, "english/unknown_space_min", 5)
   -- english/rescue_min (v0.5.4): a run whose first rescue_min letters are an
   -- English / name prefix stays held for up to rescue_extra more letters even
-  -- after it stops being one, so a Left Shift tap still types the letters
-  -- (adsense, zdrav). Space, digits and every other key give the v0.4.1
-  -- Chinese, so only the timing changes: the top-outs wait for that key.
+  -- after it stops being one, so a Left Shift tap (or Space on 5+ letter OOV
+  -- runs) types the letters without leaking mid-word Chinese top-outs.
   -- 0 = off (v0.5.3).
-  env.rescue_min = config_int(config, "english/rescue_min", 2)
-  env.rescue_extra = config_int(config, "english/rescue_extra", 8)
+  env.rescue_min = config_int(config, "english/rescue_min", 1)
+  env.rescue_extra = config_int(config, "english/rescue_extra", 32)
   -- english/clipboard: clear (default) = Ctrl+C / Ctrl+V / Ctrl+X close the
   -- composition (held top-outs are sent, letters dropped like Esc) and reach
   -- the app | keep = v0.5.2 (Ctrl+V paged the menu, Ctrl+C did nothing).
@@ -892,8 +912,10 @@ local function init(env)
   -- pending top-outs first (grouped slots run before the engine's own).
   env.commit_conn = ctx.commit_notifier:connect(function(_)
     activate(env)
-    if not S.guard and (S.pending ~= "" or R.defer ~= "") then
-      local text = R.defer .. S.pending
+    local pfx = env.cap_prefix or ""
+    if not S.guard and (pfx ~= "" or S.pending ~= "" or R.defer ~= "") then
+      local text = R.defer .. pfx .. S.pending
+      env.cap_prefix = nil
       reset()
       rescue_drop()
       commit_text(env, text)
@@ -903,7 +925,7 @@ local function init(env)
   env.update_conn = ctx.update_notifier:connect(function(c)
     activate(env)
     if not S.guard and (c.input or "") == "" then
-      env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil, nil
+      env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap, env.cap_prefix = nil, false, nil, nil, nil, nil, nil
       reset()
       if c:get_property("kinfx_abort") == "1" then
         rescue_drop()
@@ -953,6 +975,12 @@ end
 local function can_extend(env, raw)
   if is_prefix(env, raw) then
     return true, true
+  end
+  if env.cap_prefix and env.cap_prefix ~= "" then
+    local cap_tail = env.cap_prefix:sub(-1):lower() .. raw
+    if is_prefix(env, cap_tail) then
+      return true, true
+    end
   end
   if env.hold_min > 0 and S.known >= env.hold_min
      and #raw <= S.known + env.hold_extra then
@@ -1011,6 +1039,79 @@ end
 local function word_known(env, raw)
   return word_text(env.en_mem, raw) ~= nil or env.names[raw] ~= nil
     or word_text(env.names_mem, raw) ~= nil
+end
+
+-- Held ALL-CAPS prefix + lowercase continuation: e.g. APIKey (APIK+ey -> key),
+-- JSONData (JSOND+ata -> data), UIKit (UIK+it -> kit), URLs (URL+s), OSes.
+local function cap_prefix_english(env, raw)
+  local pfx = env.cap_prefix
+  if not pfx or pfx == "" or not raw or raw == "" then
+    return false
+  end
+  if raw == "s" then
+    return true
+  end
+  if raw == "es" and pfx:sub(-1):match("[SXZ]") then
+    return true
+  end
+  local tail = pfx:sub(-1):lower() .. raw
+  if word_known(env, tail) or (#tail >= 4 and is_prefix(env, tail)) then
+    return true
+  end
+  if #raw >= 3 and word_known(env, raw) then
+    return true
+  end
+  return false
+end
+
+-- Backspace inside an active rescue run: drop the last letter and replay cleanly
+-- without leaking parked Chinese top-outs.
+local function backspace_rescue(env, ctx)
+  local raw = R.raw:sub(1, -2)
+  rescue_drop()
+  env.cap_prefix = nil
+  reset()
+  with_guard(function() ctx:clear() end)
+  if raw == "" then
+    return
+  end
+  local cap_pfx = raw:match("^([A-Z]+)")
+  local body = cap_pfx and raw:sub(#cap_pfx + 1) or raw
+  if cap_pfx and body == "" then
+    set_input(ctx, cap_pfx)
+    return
+  end
+  if cap_pfx then
+    env.cap_prefix = cap_pfx
+  end
+  for i = 1, #body do
+    local ch = body:sub(i, i)
+    if R.alive then
+      R.raw = R.raw .. ch
+    end
+    if i == 1 then
+      start_run(ctx, ch)
+    elseif S.tracking and can_extend(env, S.raw .. ch) and (ctx.input or ""):match("^[a-z]*$") then
+      extend(env, ctx, ch)
+    else
+      if S.tracking then
+        if env.rescue_min > 0 and not R.alive and S.known >= env.rescue_min then
+          local full = (env.cap_prefix or "") .. S.raw .. ch
+          R.alive, R.raw, R.defer = true, full, ""
+          R.cap = #full - 1 + env.rescue_extra
+        end
+        flush(env)
+      end
+      S.pending = ""
+      v041_letter(env, ctx, ch)
+      local rest = ctx.input or ""
+      flush(env)
+      if rest:match("^[a-z]+$") and is_prefix(env, rest) then
+        S.tracking, S.raw, S.pending, S.known = true, rest, "", #rest
+        S.known_en = en_prefix(env, rest) and #rest or 0
+      end
+    end
+  end
 end
 
 local process -- the v0.5.3 key handler, below
@@ -1095,11 +1196,62 @@ local function dispatch(key, env)
     end
     return r
   end
-  -- shortcut: Backspace ends the rescue like any other key (v0.5.3 text);
-  -- replaying the run needs the speller's top-out, upgrade if users ask.
+  if plain and repr == "BackSpace" then
+    backspace_rescue(env, env.engine.context)
+    return kAccepted
+  end
   -- A bare modifier press (Shift_R before Shift+;) keeps the rescue.
   if kc >= 0xffe1 and kc <= 0xffee and kc ~= 0xffe5 and kc ~= 0xffe6 then
     return process(key, env)
+  end
+  -- OOV 5+ letter English word (or known/curated English word) held in rescue
+  -- (esbuild, uikit, rsbuild, tsdown, uvloop, oxlint, kvass, abterminal...):
+  -- Space, Enter, or punctuation commits the whole English word instead of
+  -- dumping parked mid-word Chinese top-outs.
+  local ctx = env.engine.context
+  local is_return = kc == 0xff0d or kc == 0xff8d
+  local is_schema_punct = kc == 0x60 or kc == 0x5c
+    or (not env.ascii_punct_default and (kc == 0x5d or kc == 0x7d))
+  local is_end = plain and (repr == "space" or is_return or is_symbol(kc))
+  if is_end and env.space_mode ~= "off" and not chinese_held(ctx) then
+    local raw_low = R.raw:lower()
+    local rescue_en = (#R.raw >= env.unknown_space_min and env.unknown_space_min > 0)
+      or (space_allowed(env, raw_low) and #raw_low > 2 and space_text(env, raw_low) ~= nil)
+    if rescue_en then
+      local text = R.raw
+      if R.raw == raw_low then
+        text = (space_allowed(env, raw_low) and space_text(env, raw_low)) or R.raw
+      end
+      rescue_drop()
+      if repr == "space" then
+        commit_word(env, ctx, text .. " ")
+        return kAccepted
+      end
+      if is_return then
+        commit_word(env, ctx, text)
+        return kAccepted
+      end
+      if kc == 0x2e then
+        return hold_latin(env, ctx, R.raw == raw_low and raw_low or text, ".", text .. "。")
+      end
+      if kc == 0x2d and env.hyphen ~= "off" then
+        return hold_latin(env, ctx, text, "-", text .. "-")
+      end
+      if kc == 0x5f then
+        return hold_latin(env, ctx, text, "_", text .. "_")
+      end
+      if kc == 0x40 then
+        reset()
+        set_input(ctx, text .. "@")
+        return kAccepted
+      end
+      if is_schema_punct then
+        commit_word(env, ctx, text)
+        return kNoop
+      end
+      commit_word(env, ctx, text .. string.char(kc))
+      return kAccepted
+    end
   end
   rescue_end(env)
   return process(key, env)
@@ -1385,28 +1537,29 @@ local function blur_plan(env, ctx)
     end
   end
   local english = native_latin or (not selected and blur_english(env, ctx))
+  local cap_pfx = env.cap_prefix or ""
   local raw
   if not english then
     local native = native_blur_text(ctx, input)
     if not native then return { text = "", valid = false } end
-    raw = R.defer .. S.pending .. native
+    raw = R.defer .. cap_pfx .. S.pending .. native
   else
     local run = S.tracking and S.raw ~= ""
-    if R.alive and not (run and word_known(env, S.raw)) then
+    if R.alive and (#R.raw >= 3 or env.blur_short ~= "commit") and not (run and word_known(env, S.raw)) then
       raw = R.raw
     elseif #input <= 2 and input:match("^[a-z]+$") and env.blur_short ~= "commit"
         and not (S.tracking and #S.raw > 2) then
-      raw = R.defer .. input
+      raw = R.defer .. cap_pfx .. input
     elseif env.latin then
       raw = input
     elseif run then
-      raw = R.defer .. shift_text(env, S.raw)
+      raw = R.defer .. (cap_pfx ~= "" and (cap_pfx .. S.raw) or shift_text(env, S.raw))
     elseif input:match("^[a-z]+$") and not ctx:get_option("ascii_mode") then
-      raw = R.defer .. input
+      raw = R.defer .. cap_pfx .. input
     else
       local native = native_blur_text(ctx, input)
       if not native then return { text = "", valid = false } end
-      raw = R.defer .. S.pending .. native
+      raw = R.defer .. cap_pfx .. S.pending .. native
     end
     -- Held-dot sentinel has the same meaning as in commit_word.
     if ascii_dot(env, ctx) then
@@ -1425,7 +1578,7 @@ finish_plan = function(env, plan)
   end
   env.shift_down, env.shift_used = false, false
   env.rshift_down, env.rshift_used, env.assoc_tap = false, false, false
-  env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap = nil, false, nil, nil, nil, nil
+  env.latin, env.latin_apos, env.dot, env.digit_tail, env.camel_raw, env.camel_cap, env.cap_prefix = nil, false, nil, nil, nil, nil, nil
   reset()
   rescue_drop()
   ctx:set_property("kinfx_assoc_code", "")
@@ -1463,13 +1616,13 @@ local function display_plan(s)
   local invalid = { valid = false }
   if not s.smart or s.selected or s.native_latin or not s.input:match("^[a-z]+$")
       or #s.input > 2048 or s.caret < 0 or s.caret > #s.input then return invalid end
-  local prefix, tail = s.defer .. s.pending, s.input
+  local prefix, tail = s.defer .. (s.cap_prefix or "") .. s.pending, s.input
   if s.letters then
     local raw = s.rescue and not s.known and s.rescue_raw
       or (s.tracking and s.raw ~= "" and s.raw or nil)
     if raw then
       if raw:sub(-#s.input) ~= s.input then return invalid end
-      prefix = (s.rescue and not s.known) and "" or s.defer
+      prefix = (s.rescue and not s.known) and "" or (s.defer .. (s.cap_prefix or ""))
       tail = raw
     end
   end
@@ -1518,6 +1671,7 @@ publish_display = function(env, ctx)
     selected = selected, native_latin = native_latin,
     native_text = native.text, native_cursor = native.caret_pos,
     tracking = S.tracking, raw = S.raw, pending = S.pending,
+    cap_prefix = env.cap_prefix or "",
     rescue = R.alive, rescue_raw = R.raw, defer = R.defer,
     known = S.tracking and S.raw ~= "" and word_known(env, S.raw),
   } or { valid = false }
@@ -1594,6 +1748,16 @@ local function func(key, env)
         if lower then
           reset()
           set_input(ctxc, raw .. cap .. string.char(ckc))
+          return kAccepted
+        end
+        -- Curated mixed-case brand starting with 2 lowercase letters + 2 capitals
+        -- (e.g. tvOS): keep Latin instead of topping out 'tv' as Chinese.
+        local next_cap = not (key:ctrl() or key:alt() or key:super())
+          and ((ckc >= 0x41 and ckc <= 0x5a) and string.char(ckc)
+            or (key:shift() and ckc >= 0x61 and ckc <= 0x7a and string.char(ckc - 32)))
+        if next_cap and env.name_prefix[(raw .. cap .. next_cap):lower()] then
+          commit_word(env, ctxc, raw)
+          set_input(ctxc, cap .. next_cap)
           return kAccepted
         end
         local text = pm.first_text(env.main, raw)
@@ -1813,7 +1977,7 @@ local function shift_tap_reaches_composer(env, ctx)
   if S.tracking and S.raw ~= "" then return false end
   if env.digit_tail and env.digit_tail ~= "" then return false end
   if env.latin and env.latin ~= "" then return false end
-  if env.dot or (env.camel_raw and env.camel_raw ~= "") then return false end
+  if env.dot or (env.camel_raw and env.camel_raw ~= "") or (env.cap_prefix and env.cap_prefix ~= "") then return false end
   if (ctx.input or "") ~= "" then return false end
   if ctx:get_option("ascii_mode") then return true end
   return env.empty_shift == "ascii"
@@ -1824,7 +1988,7 @@ end
 local function hidden_hold(env, ctx)
   if env.digit_tail and env.digit_tail ~= "" then return true end
   if env.latin and env.latin ~= "" then return true end
-  if env.dot or (env.camel_raw and env.camel_raw ~= "") then return true end
+  if env.dot or (env.camel_raw and env.camel_raw ~= "") or (env.cap_prefix and env.cap_prefix ~= "") then return true end
   if S.tracking and S.raw ~= "" and (ctx.input or "") == "" then return true end
   return false
 end
@@ -2008,7 +2172,8 @@ function process(key, env)
     if tap and S.tracking and S.raw ~= "" then
       -- the raw letters (or a listed name: openai -> OpenAI) replace the held top-outs
       env.dot = nil
-      local text = shift_text(env, S.raw)
+      local pfx = env.cap_prefix or ""
+      local text = pfx ~= "" and (pfx .. S.raw) or shift_text(env, S.raw)
       commit_word(env, ctx, text)
       return kAccepted
     end
@@ -2081,6 +2246,13 @@ function process(key, env)
   end
 
   if plain and repr == "BackSpace" and S.tracking and S.raw ~= "" then
+    if env.cap_prefix and env.cap_prefix ~= "" and #S.raw == 1 then
+      local pfx = env.cap_prefix
+      env.cap_prefix = nil
+      reset()
+      set_input(ctx, pfx)
+      return kAccepted
+    end
     backspace(env, ctx)
     return kAccepted
   end
@@ -2109,8 +2281,9 @@ function process(key, env)
       -- committed them already) and fall through, so this letter can still
       -- start a new English run at a code boundary.
       if env.rescue_min > 0 and not R.alive and S.known >= env.rescue_min then
-        R.alive, R.raw, R.defer = true, raw, ""
-        R.cap = S.known + env.rescue_extra
+        local pfx = env.cap_prefix or ""
+        R.alive, R.raw, R.defer = true, pfx .. raw, ""
+        R.cap = #pfx + S.known + env.rescue_extra
       end
       flush(env)
     end
@@ -2133,22 +2306,25 @@ function process(key, env)
     end
     if not input:match("^[a-z]+$") then
       flush(env)
-      -- A lowercase letter after a multi-letter ALL-CAPS abbreviation starts
-      -- a new Sucheng code (MLG設計元素). Commit the abbreviation so the
-      -- recognizer's `[A-Z][-_+.'0-9A-Za-z]*` pattern cannot swallow the code
-      -- letters. Single-capital words (Edition, Docking) still keep their
-      -- lowercase tail: one capital is ambiguous with a word.
+      -- Lowercase after a multi-letter ALL-CAPS token can be EITHER an English
+      -- identifier/plural (APIKey, JSONData, UIKit, NSView, URLs, LLMs) OR a
+      -- Chinese Sucheng code immediately after an acronym (MLGye1 -> MLG設,
+      -- APIvd1 -> API好). Hold the ALL-CAPS prefix in env.cap_prefix while
+      -- opening a live Sucheng menu on the lowercase letter: digit selection
+      -- commits the prefix + Chinese, while Space/Enter/punctuation commits
+      -- the intact English token whenever the suffix forms an English word or
+      -- acronym plural.
       local cseg = ctx.composition and not ctx.composition:empty() and ctx.composition:back()
       if cseg and cseg:has_tag("uppercase") then
         local _, caps = input:gsub("[A-Z]", "")
         if caps >= 2 and not input:match("[a-z]") then
-          -- OAuth / similar listed tokens continue in Latin. An unlisted tail
-          -- (MLG + 設計) still commits the abbreviation so the recognizer cannot
-          -- swallow the Sucheng codes.
           local cont = input:lower() .. repr
           if not (env.name_prefix[cont] or pm.has_prefix(env.en_mem, cont)
              or pm.has_prefix(env.names_mem, cont)) then
-            commit_word(env, ctx, input)
+            env.cap_prefix = input
+            with_guard(function() ctx:clear() end)
+            start_run(ctx, repr)
+            return kAccepted
           end
         end
       end
@@ -2178,6 +2354,13 @@ function process(key, env)
   -- is the same signal: commit the letters, do not let the speller top them out.
   local cap = plain and typed_capital(key) or nil
   if cap then
+    -- Continuation capital after a held ALL-CAPS + lowercase prefix (e.g. WKWebView):
+    -- keep the whole token Latin instead of flushing Chinese top-outs.
+    if env.cap_prefix and env.cap_prefix ~= "" then
+      local full = env.cap_prefix .. (S.tracking and S.raw or input)
+      commit_word(env, ctx, full)
+      return kNoop
+    end
     -- 2-letter Sucheng + capital: wait one key. Lowercase continues as camelCase
     -- (myVar, toString); another capital still tops out (vdAPI → 好API).
     if S.tracking and #S.raw == 2 and not env.names[S.raw] then
@@ -2206,16 +2389,16 @@ function process(key, env)
   -- gpt4, utf8) enter the alnum recognizer Latin token automatically.
   local digit = plain and S.tracking and S.raw ~= "" and digit_char(key) or nil
   if digit then
+    local nxt = S.raw .. digit
+    local named = #S.raw >= 3 and (env.names[nxt] or env.name_prefix[nxt])
     local dnum = tonumber(digit) or 0
-    if dnum >= 1 and dnum <= 9 and ctx:has_menu() and not assoc_active(ctx) then
+    if not named and dnum >= 1 and dnum <= 9 and ctx:has_menu() and not assoc_active(ctx) then
       local pg, seg, ps = menu_page(env, ctx)
       if dnum <= ps and seg and seg:get_candidate_at(pg * ps + dnum - 1) ~= nil then
         flush(env)
         return kNoop
       end
     end
-    local nxt = S.raw .. digit
-    local named = env.names[nxt] or env.name_prefix[nxt]
     local english = #S.raw >= 3 and not chinese_held(ctx)
       and ((space_allowed(env, S.raw) and space_text(env, S.raw))
         or unknown_space_ok(env, ctx))
@@ -2354,6 +2537,27 @@ function process(key, env)
     or (not env.ascii_punct_default and (kc == 0x5d or kc == 0x7d))
   local endkey = plain and (repr == "space" or is_return
     or (is_symbol(kc) and not is_schema_punct) or is_schema_punct)
+  if endkey and env.cap_prefix and env.cap_prefix ~= "" and not chinese_held(ctx)
+     and (cap_prefix_english(env, S.raw) or unknown_space_ok(env, ctx)) then
+    local full = env.cap_prefix .. S.raw
+    if repr == "space" then
+      commit_word(env, ctx, full .. " ")
+      return kAccepted
+    end
+    if is_return then
+      commit_word(env, ctx, full)
+      return kAccepted
+    end
+    if kc == 0x2e then
+      return hold_latin(env, ctx, full, ".", full .. "。")
+    end
+    if is_schema_punct then
+      commit_word(env, ctx, full)
+      return kNoop
+    end
+    commit_word(env, ctx, full .. string.char(kc))
+    return kAccepted
+  end
   if endkey and space_allowed(env, S.raw) and (#S.raw > 2 or repr == "space") and not chinese_held(ctx) then
     local text = space_text(env, S.raw)
     if text then
@@ -2415,6 +2619,13 @@ function process(key, env)
     commit_word(env, ctx, S.raw .. string.char(kc))
     return kAccepted
   end
+  -- Prefix-stem domain/filename (e.g. youtu.be, insta.com, micro.dev): '.' after
+  -- a 3+ letter English prefix waits for a domain suffix, and falls back to the
+  -- exact Windows Chinese commit + '。'/'.' if the next key is not a suffix.
+  if plain and kc == 0x2e and #S.raw >= 3 and S.known >= 3 and not chinese_held(ctx) then
+    local fallback = (env.cap_prefix or "") .. S.pending .. ctx:get_commit_text() .. "。"
+    return hold_latin(env, ctx, (env.cap_prefix or "") .. S.raw, ".", fallback)
+  end
   flush(env)
   return kNoop
 end
@@ -2473,10 +2684,10 @@ local function flush_mode_hold(env, ctx)
   if S.tracking and S.raw ~= "" and (ctx.input or "") == ""
      and not (env.digit_tail and env.digit_tail ~= "")
      and not (env.latin and env.latin ~= "") then
-    local text = shift_text(env, S.raw)
+    local text = (env.cap_prefix or "") .. shift_text(env, S.raw)
     reset()
     env.digit_tail, env.latin, env.latin_apos, env.dot = nil, nil, false, nil
-    env.camel_raw, env.camel_cap = nil, nil
+    env.camel_raw, env.camel_cap, env.cap_prefix = nil, nil, nil
     if text ~= "" then commit_text(env, text, true) end
     return true
   end

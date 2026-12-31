@@ -265,6 +265,46 @@ check("60cmvd1 unit then Chinese", type("60cmvd1").commit, "60cm好")
 check("1a1 digit then Chinese", type("1a1").commit, "1日")
 check("invalid 2-code zz space", type("zz ").commit, "zz ")
 
+// Mid-word English split regression suite (sz/tz/xz/zz pairs, long OOV words,
+// short-prefix rescue, ALL-CAPS + lowercase identifiers/plurals, named alnum, prefix domains).
+for (word, want) in [
+  ("puzzle ", "puzzle "), ("pizzas ", "pizzas "), ("pizzeria ", "pizzeria "),
+  ("buzzword ", "buzzword "), ("dazzle ", "dazzle "), ("fizzle ", "fizzle "),
+  ("muzzle ", "muzzle "), ("nozzle ", "nozzle "), ("sizzle ", "sizzle "),
+  ("mozzarella ", "mozzarella "), ("embezzle ", "embezzle "), ("dizziness ", "dizziness "),
+  ("fitzgerald ", "Fitzgerald "), ("tzar ", "tzar "), ("tzars ", "tzars "),
+  ("tzarina ", "tzarina "), ("szechuan ", "Szechuan "), ("tzatziki ", "tzatziki "),
+  ("deserialization ", "deserialization "), ("microarchitecture ", "microarchitecture "),
+  ("microtransactions ", "microtransactions "), ("interoperability ", "interoperability "),
+  ("overengineering ", "overengineering "), ("underperforming ", "underperforming "),
+  ("esbuild ", "esbuild "), ("uikit ", "UIKit "), ("xcrun ", "xcrun "),
+  ("lmstudio ", "LMStudio "), ("uvicorn ", "uvicorn "), ("xcodegen ", "xcodegen "),
+  ("ngrok ", "ngrok "), ("rsbuild ", "rsbuild "), ("tsdown ", "tsdown "),
+  ("uvloop ", "uvloop "), ("oxlint ", "oxlint "), ("pyyaml ", "pyyaml "),
+  ("kvass ", "kvass "), ("abterminal ", "abterminal "), ("acetyl ", "acetyl "),
+  ("adolesce ", "adolesce "), ("accouterment ", "accouterment "), ("abkhasian ", "abkhasian "),
+  ("APIKey ", "APIKey "), ("JSONData ", "JSONData "), ("HTTPServer ", "HTTPServer "),
+  ("XMLParser ", "XMLParser "), ("UIKit ", "UIKit "), ("NSView ", "NSView "),
+  ("UIView ", "UIView "), ("CGPoint ", "CGPoint "), ("CGRect ", "CGRect "),
+  ("WKWebView ", "WKWebView "), ("URLs ", "URLs "), ("LLMs ", "LLMs "),
+  ("GPUs ", "GPUs "), ("PRs ", "PRs "), ("CEOs ", "CEOs "), ("OSes ", "OSes "),
+  ("tvOS ", "tvOS "), ("vdAPI ", "好API "), ("MLGye1", "MLG叔"), ("APIvd1", "API好"),
+  ("sha256 ", "SHA256 "), ("base64 ", "base64 "), ("http2 ", "HTTP2 "),
+  ("oauth2 ", "OAuth2 "), ("2fa ", "2fa "), ("youtu.be ", "youtu.be "),
+] {
+  let sess = engine.newSession()
+  defer { engine.destroy(sess) }
+  var out = ""
+  for ch in word.unicodeScalars {
+    let mask: Int32 = (ch.value >= 0x41 && ch.value <= 0x5a) ? 1 : 0
+    _ = engine.key(sess, Int32(ch.value), mask)
+    if let c = engine.takeCommit(sess) { out += c }
+  }
+  check("no mid-word split \(word.trimmingCharacters(in: .whitespaces))", out, want)
+}
+check("rescue BackSpace keeps English without leaking Chinese",
+      typeKeys([0x72, 0x73, 0x62, 0x75, 0x69, 0x6c, 0x78, 0xff08, 0x64, 0x20]), "rsbuild ")
+
 // 0.1.2: paste mid-composition keeps the held top-outs (Windows model), drops the letters.
 check("held top-outs flush before Ctrl+V", { () -> String in
   let sess = engine.newSession(); defer { engine.destroy(sess) }

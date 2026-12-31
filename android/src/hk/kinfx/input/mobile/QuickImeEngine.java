@@ -2,6 +2,7 @@ package hk.kinfx.input.mobile;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 public final class QuickImeEngine {
     public static final class ActionResult {
@@ -49,12 +50,18 @@ public final class QuickImeEngine {
         }
     }
 
+    private static final Set<String> CONTRACTION_STEMS = new java.util.HashSet<>(
+            java.util.Arrays.asList("i", "it", "he", "we"));
+    private static final Set<String> HYPHEN_STEMS = new java.util.HashSet<>(
+            java.util.Arrays.asList("e", "x", "co", "re", "up", "in", "on", "to", "by", "de", "un", "bi", "di", "ex", "no", "go", "ok", "hi", "ai", "ui", "os", "ip", "db", "id", "ci", "cd", "js", "ts", "py"));
+
     private QuickDictionary dictionary;
     private InputMode.FieldProfile fieldProfile = InputMode.FieldProfile.QUICK_TEXT;
     private InputMode.KeyboardPage keyboardPage = InputMode.KeyboardPage.QUICK_QWERTY;
     private InputMode.KeyboardPage baseLetterPage = InputMode.KeyboardPage.QUICK_QWERTY;
     private InputMode.ShiftState shiftState = InputMode.ShiftState.OFF;
     private final StringBuilder rawComposing = new StringBuilder();
+    private boolean latinWordActive = false;
     private Associations associations=new Associations();
     void setAssociations(Associations a){associations=a;}
     boolean suggesting(){return rawComposing.length()==0 && !candidates.isEmpty();}
@@ -132,6 +139,7 @@ public final class QuickImeEngine {
         if (upper) {
             String literal = rawComposing.toString() + typed;
             clearComposingState();
+            latinWordActive = true;
             return ActionResult.commit(literal);
         }
         rawComposing.append(typed);
@@ -179,6 +187,7 @@ public final class QuickImeEngine {
     public ActionResult onSpaceKey() {
         if(suggesting()){turnPage(1);return ActionResult.none();}
         if (rawComposing.length() == 0) {
+            latinWordActive = false;
             return ActionResult.commit(" ");
         }
         if (!candidates.isEmpty()) {
@@ -193,21 +202,25 @@ public final class QuickImeEngine {
     public ActionResult onBackspaceKey() {
         if(suggesting()){clearComposingState();return ActionResult.none();}
         if (rawComposing.length() == 0) {
+            latinWordActive = false;
             candidateGridExpanded = false;
             return ActionResult.backspace();
         }
         rawComposing.deleteCharAt(rawComposing.length() - 1);
-        refreshCandidates();
         if (rawComposing.length() == 0) {
+            latinWordActive = false;
+            candidates = Collections.emptyList();
             candidateGridExpanded = false;
             return ActionResult.clearComposing();
         }
+        refreshCandidates();
         return ActionResult.composing(getComposingDisplay());
     }
 
     public ActionResult onEnterKey() {
         if(suggesting()) clearComposingState();
         if (rawComposing.length() == 0) {
+            latinWordActive = false;
             return ActionResult.enter();
         }
         String raw = rawComposing.toString();
@@ -247,11 +260,25 @@ public final class QuickImeEngine {
         if (symbol == null || symbol.isEmpty()) {
             return ActionResult.none();
         }
+        boolean isDigit = symbol.length() == 1 && symbol.charAt(0) >= '0' && symbol.charAt(0) <= '9';
+        boolean isLatinJoiner = "'".equals(symbol) || "-".equals(symbol) || "_".equals(symbol)
+                || ".".equals(symbol) || "@".equals(symbol) || isDigit;
         if (rawComposing.length() > 0) {
-            String prefix =
-                    !candidates.isEmpty() ? candidates.get(pageStart()) : rawComposing.toString();
+            String raw = rawComposing.toString();
+            boolean inEnglish = latinWordActive || raw.length() >= 3;
+            boolean keepRaw = (inEnglish && isLatinJoiner)
+                    || "_".equals(symbol)
+                    || ("'".equals(symbol) && CONTRACTION_STEMS.contains(raw))
+                    || ("-".equals(symbol) && HYPHEN_STEMS.contains(raw));
+            String prefix = (keepRaw || candidates.isEmpty()) ? raw : candidates.get(pageStart());
             clearComposingState();
+            if (keepRaw) {
+                latinWordActive = true;
+            }
             return ActionResult.commit(prefix + symbol);
+        }
+        if (!(latinWordActive && isLatinJoiner)) {
+            latinWordActive = false;
         }
         return ActionResult.commit(symbol);
     }
@@ -351,6 +378,7 @@ public final class QuickImeEngine {
     void clearComposingState() {
         page = 0;
         rawComposing.setLength(0);
+        latinWordActive = false;
         candidates = Collections.emptyList();
         candidateGridExpanded = false;
     }
@@ -358,6 +386,7 @@ public final class QuickImeEngine {
     private void refreshCandidates() {
         page = 0;
         if (rawComposing.length() == 0
+                || latinWordActive
                 || baseLetterPage != InputMode.KeyboardPage.QUICK_QWERTY
                 || !isQuickModeAllowed()
                 || isPasswordMode()) {

@@ -2,7 +2,7 @@ import Cocoa
 
 // About / help / licenses / (direct-only) donate text comes from app-info.json.
 struct AppInfo {
-  var version = "0.1.16"
+  var version = "0.1.17"
   var build = ""
   var about = ""
   var help: [String] = []
