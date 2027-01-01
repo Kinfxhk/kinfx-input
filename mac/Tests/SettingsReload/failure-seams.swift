@@ -27,6 +27,15 @@ for selectionReportsSuccess in [false,true] {
 // Real selection failure with a valid default dictionary, not only no-schema.
 let bad=kx_session("qa_missing_schema")
 check(bad==0,"native-missing-schema-never-returns-default",["session":bad,"actualSchema":text(qat_schema(bad))]);kx_destroy(bad)
+let parked=e.newSession()
+precondition(kx_restore_idle_punct_tail(raw(parked),1)==1)
+e.reclaimMemory()
+precondition(raw(parked)==0)
+qat_fail_restore(1)
+check(!e.alive(parked) && raw(parked)==0,"failed-revival-does-not-expose-partial-session")
+qat_fail_restore(0)
+check(e.alive(parked) && kx_idle_punct_tail(raw(parked))==1,"retry-revival-preserves-Latin-tail")
+e.destroy(parked)
 for seam in ["create","restore"] {
  let a=e.newSession(),b=e.newSession()
  kx_set_option(raw(a),"full_shape",0);kx_set_option(raw(b),"full_shape",0)

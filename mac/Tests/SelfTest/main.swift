@@ -164,10 +164,21 @@ let v9 = type("vd").view
 check("default page_size", String(v9.pageSize), "9")
 check("default first page count", String(v9.candidates.count), "9")
 check("vd first page", v9.candidates.map(\.text).joined(), "好她妹紆巢媒彙綑綵")
+do {
+  let sess = engine.newSession()
+  defer { engine.destroy(sess) }
+  for k: Int32 in [0x76, 0x64, 0x20] { _ = engine.key(sess, k, 0); _ = engine.takeCommit(sess) }
+  check("click first candidate on page two", String(engine.selectCandidate(sess, 0)), "true")
+  check("page two click commits the displayed candidate", engine.takeCommit(sess) ?? "", "嫻")
+}
 
 var five = Settings.load(engine.settingsPath)
 five["page_size"] = "5"
+let idle = engine.newSession()
+check("no candidate can be selected on an empty menu", String(engine.selectCandidate(idle, 0)), "false")
 try engine.apply(five)
+check("rejected selection does not block settings reload", String(engine.settingsState == .applied), "true")
+engine.destroy(idle)
 let v5 = type("vd").view
 check("page_size after apply 5", String(v5.pageSize), "5")
 check("first page count after apply 5", String(v5.candidates.count), "5")
