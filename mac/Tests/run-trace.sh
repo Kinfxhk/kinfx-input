@@ -20,4 +20,4 @@ clang -isysroot "$SDK" -O2 -mmacosx-version-min=12.0 \
   Tests/Trace/Support.swift Tests/Trace/main.swift "$B/kx_shim.o" \
   -L "$R/dist/lib" -lrime -Xlinker -rpath -Xlinker "$R/dist/lib" \
   -o "$B/trace-tests"
-"$B/trace-tests" "$B/user"
+"$B/trace-tests" "$(mktemp -d "$B/user.XXXXXX")"

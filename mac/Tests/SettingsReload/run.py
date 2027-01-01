@@ -20,7 +20,7 @@ def run(cmd, out):
 summary=[]
 for suite in sys.argv[1:] or ['retry','legacy-settings','legacy-controller','failure-seams','persistence-io']:
     assert suite in ['retry','legacy-settings','legacy-controller','failure-seams','persistence-io','baseline-repro'],suite
-    out=OUT/suite;out.mkdir()
+    out=Path(tempfile.mkdtemp(prefix=suite+'-',dir=OUT))
     data=out/'data';data.mkdir()
     for p in (TREE/'engine/prelude').glob('*.yaml'):shutil.copy2(p,data/p.name)
     shutil.copytree(TREE/'engine/rime',data,dirs_exist_ok=True)
