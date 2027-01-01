@@ -12,7 +12,6 @@ final class CandidatePanel {
   private var refreshTimer: Timer?
   private var currentOwner: ObjectIdentifier?
   private var onSelect: ((Int) -> Void)?
-  private var onPage: ((Bool) -> Void)?
   private var lockedAbove: Bool?
   private var lockedCaretY: CGFloat?
   private var widthCache: [String: CGFloat] = [:]
@@ -43,10 +42,6 @@ final class CandidatePanel {
     window.contentView = surface
 
     configurePagerViews()
-
-    surface.onScrollPage = { [weak self] down in
-      self?.onPage?(down)
-    }
 
     // IMK normally hides on deactivateServer. These process-wide safety nets
     // dismiss only the UI if an app/session transition arrives first; they must
@@ -224,7 +219,8 @@ final class CandidatePanel {
     let indexWidth = layout.indexWidth
     let pagerExtra: CGFloat = layout.showPager ? rowHeight + 8 : 0
     self.onSelect = onSelect
-    self.onPage = onPage
+    // Queued wheel events must carry the original controller and menu generation.
+    surface.onScrollPage = onPage
 
     surface.frame = NSRect(origin: .zero, size: size)
     surface.refreshBorderColor()
@@ -359,7 +355,7 @@ final class CandidatePanel {
     pagerPrevLabel.textColor = activePrev ? .labelColor : .tertiaryLabelColor
     if pagerPrevLabel.superview !== surface { surface.addSubview(pagerPrevLabel) }
     if activePrev {
-      let page = onPage
+      let page = surface.onScrollPage
       pagerPrevTarget.frame = prevFrame
       pagerPrevTarget.action = { page?(false) }
       if pagerPrevTarget.superview !== surface { surface.addSubview(pagerPrevTarget) }
@@ -379,7 +375,7 @@ final class CandidatePanel {
     pagerNextLabel.textColor = activeNext ? .labelColor : .tertiaryLabelColor
     if pagerNextLabel.superview !== surface { surface.addSubview(pagerNextLabel) }
     if activeNext {
-      let page = onPage
+      let page = surface.onScrollPage
       pagerNextTarget.frame = nextFrame
       pagerNextTarget.action = { page?(true) }
       if pagerNextTarget.superview !== surface { surface.addSubview(pagerNextTarget) }
@@ -410,7 +406,7 @@ final class CandidatePanel {
     lockedAbove = nil
     lockedCaretY = nil
     onSelect = nil
-    onPage = nil
+    surface.onScrollPage = nil
     for slot in rowPool {
       slot.clearCallbacks()
     }

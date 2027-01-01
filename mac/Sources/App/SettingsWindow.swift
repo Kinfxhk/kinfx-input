@@ -15,15 +15,12 @@ final class SettingsWindow: NSWindow, NSWindowDelegate {
     isReleasedWhenClosed = false
     delegate = self
 
-    let current = Settings.load(engine.settingsPath)
     let grid = NSGridView()
     for spec in Settings.specs {
       let label = NSTextField(labelWithString: spec.label)
       let popup = NSPopUpButton()
       popup.identifier = NSUserInterfaceItemIdentifier(spec.key)
       for o in spec.options { popup.addItem(withTitle: o.label) }
-      let idx = spec.options.firstIndex { $0.value == current[spec.key] } ?? 0
-      popup.selectItem(at: idx)
       popup.target = self
       popup.action = #selector(changed(_:))
       popup.setAccessibilityLabel(spec.label)
@@ -35,10 +32,12 @@ final class SettingsWindow: NSWindow, NSWindowDelegate {
     grid.columnSpacing = 12
 
     status.textColor = .secondaryLabelColor
+    refreshSelections(Settings.load(engine.settingsPath))
     refreshStatus()
     settingsObserver = NotificationCenter.default.addObserver(
       forName: Engine.settingsStateChanged, object: nil, queue: .main) { [weak self] note in
       guard let self = self, (note.object as? Engine) === self.engine else { return }
+      self.refreshSelections(self.engine.settings)
       self.refreshStatus()
     }
     var buttonViews: [NSView] = [
@@ -69,6 +68,13 @@ final class SettingsWindow: NSWindow, NSWindowDelegate {
     }
   }
 
+  private func refreshSelections(_ current: [String: String]) {
+    for spec in Settings.specs {
+      let idx = spec.options.firstIndex { $0.value == current[spec.key] } ?? 0
+      popups[spec.key]?.selectItem(at: idx)
+    }
+  }
+
   private func refreshStatus() {
     switch engine.settingsState {
     case .unchanged: status.stringValue = "變更會儲存；輸入中的文字完成後套用。"
@@ -86,11 +92,11 @@ final class SettingsWindow: NSWindow, NSWindowDelegate {
   #endif
 
   @objc private func changed(_ sender: NSPopUpButton) {
-    var s: [String: String] = [:]
-    for spec in Settings.specs {
-      let i = popups[spec.key]?.indexOfSelectedItem ?? 0
-      s[spec.key] = spec.options[max(0, min(i, spec.options.count - 1))].value
-    }
+    guard let spec = Settings.specs.first(where: { $0.key == sender.identifier?.rawValue }),
+          spec.options.indices.contains(sender.indexOfSelectedItem) else { return }
+    // A separate settings process may have saved other options since this window opened.
+    var s = Settings.load(engine.settingsPath)
+    s[spec.key] = spec.options[sender.indexOfSelectedItem].value
     do {
       try engine.apply(s)
       refreshStatus()

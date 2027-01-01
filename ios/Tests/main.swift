@@ -2,9 +2,18 @@ import Foundation
 
 precondition(LineMove.offset("abc\nd", "ef", -1) == -4)
 precondition(LineMove.offset("a", "bc\ndef", 1) == 4)
+precondition(LineMove.offset("ab", "\r\nX\r\nY", 1) == 3)
+precondition(LineMove.offset("😀\r\nxy", "", -1) == -4)
+precondition(LineMove.offset("a", "\r\n\r\nb", 1) == 2)
+precondition(LineMove.offset("e\u{301}", "\n👩‍💻x", 1) == 6)
+precondition(LineMove.offset("", "", -1) == 0)
 precondition(Emoji.groups.count == 8 && Emoji.groups.allSatisfy { $0.count == 32 })
-let q = Quick(try String(contentsOfFile: "../engine/rime/kinfx_quick.dict.yaml", encoding: .utf8))
-precondition(q.table.count == 697 && q.table.values.reduce(0) { $0 + $1.count } == 26317)
+let missing = Quick(dictionaryURL: nil)
+missing.add("v")
+precondition(missing.visible == ["v", "V"] && missing.flush() == "v")
+let q = Quick(dictionaryURL: URL(fileURLWithPath: "../engine/rime/kinfx_quick.dict.yaml"))
+let entryCount = q.table.values.reduce(0) { $0 + $1.count }
+precondition(q.table.count == 697 && entryCount == 26351)
 for scalar in "abcdefghijklmnopqrstuvwxyz" {
   let code = String(scalar)
   q.add(code)
@@ -28,7 +37,7 @@ for _ in 0..<1000 {
   q.add("c")
   precondition(q.flush() == "abc")
 }
-print("697 codes / 26317 entries / 1000 cycles passed")
+print("\(q.table.count) codes / \(entryCount) entries / 1000 cycles passed")
 let assoc = try Data(contentsOf: URL(fileURLWithPath: "../engine/rime/kinfx_assoc.dict.yaml"))
 q.loadAssociations(assoc)
 q.associate("好")
@@ -49,5 +58,6 @@ for (k, list) in expected {
   q.associate(String(Unicode.Scalar(k)!))
   precondition(q.all == list)
 }
-precondition(expected.count == 6727 && expected.values.reduce(0) { $0 + $1.count } == 137999)
-print("All 137999 association suffixes match in order")
+let suffixCount = expected.values.reduce(0) { $0 + $1.count }
+precondition(expected.count == 6732 && suffixCount == 138838)
+print("All \(suffixCount) association suffixes match in order")

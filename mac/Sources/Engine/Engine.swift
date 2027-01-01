@@ -393,8 +393,11 @@ final class Engine {
     for (key, value) in zip(Self.switches, saved.options) {
       kx_set_option(sid, key, key == "full_shape" ? globalFullShape : value)
     }
-    _ = kx_restore_idle_punct_tail(sid, saved.tail)
-    _ = kx_restore_idle_digit_tail(sid, saved.digitTail)
+    guard kx_restore_idle_punct_tail(sid, saved.tail) != 0,
+          kx_restore_idle_digit_tail(sid, saved.digitTail) != 0 else {
+      kx_destroy(sid)
+      return false
+    }
     parkedSessions.removeValue(forKey: s)
     sessions[s] = sid
     lastUsed[s] = ProcessInfo.processInfo.systemUptime
@@ -491,9 +494,10 @@ final class Engine {
   }
   @discardableResult
   func selectCandidate(_ s: UInt, _ index: Int) -> Bool {
-    guard alive(s), index >= 0, index <= Int(Int32.max) else { return false }
+    guard alive(s), index >= 0, index <= Int(Int32.max),
+          kx_select_candidate_on_current_page(native(s), Int32(index)) != 0 else { return false }
     undrained.insert(s)
-    return kx_select_candidate_on_current_page(native(s), Int32(index)) != 0
+    return true
   }
   func option(_ s: UInt, _ key: String) -> Bool {
     alive(s) && kx_option(native(s), key) != 0

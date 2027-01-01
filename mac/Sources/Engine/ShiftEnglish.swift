@@ -98,6 +98,8 @@ struct ModifierChord {
     let live = Self.bits(mods)
     let bit = Self.bit(keyCode)
     let nowDown = bit != 0 && (live & bit) != 0
+    if nowDown && down == 0 { seen = 0; dirty = false }
+    if mods.contains(.command) { dirty = true }
     if bit == 0 {
       if seen != 0 && live != down { dirty = true }
       down = live
@@ -105,7 +107,6 @@ struct ModifierChord {
       return finish()
     }
     if nowDown {
-      if down == 0 { seen = 0; dirty = false }
       down = live
       seen |= bit
       return false

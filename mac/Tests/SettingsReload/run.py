@@ -20,7 +20,7 @@ def run(cmd, out):
 summary=[]
 for suite in sys.argv[1:] or ['retry','legacy-settings','legacy-controller','failure-seams','persistence-io']:
     assert suite in ['retry','legacy-settings','legacy-controller','failure-seams','persistence-io','baseline-repro'],suite
-    out=OUT/suite;out.mkdir()
+    out=Path(tempfile.mkdtemp(prefix=suite+'-',dir=OUT))
     data=out/'data';data.mkdir()
     for p in (TREE/'engine/prelude').glob('*.yaml'):shutil.copy2(p,data/p.name)
     shutil.copytree(TREE/'engine/rime',data,dirs_exist_ok=True)
@@ -56,7 +56,7 @@ for suite in sys.argv[1:] or ['retry','legacy-settings','legacy-controller','fai
     rows=[json.loads(s) for s in p.stdout.splitlines() if s.startswith('{')]
     (out/'rows.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2))
     row={'suite':suite,'source':str(TREE),'exit':p.returncode,'checks':len(rows),'failed':sum(not x['pass'] for x in rows),'raw':str(out)}
-    expected={'retry':27,'legacy-settings':62,'legacy-controller':43,'failure-seams':14,'persistence-io':24,'baseline-repro':1}
+    expected={'retry':27,'legacy-settings':62,'legacy-controller':43,'failure-seams':16,'persistence-io':24,'baseline-repro':1}
     assert len(rows)==expected[suite],f'Incomplete {suite}: {len(rows)}/{expected[suite]} assertions'
     summary.append(row);print(json.dumps(row),flush=True)
 (OUT/'summary.json').write_text(json.dumps(summary,indent=2))

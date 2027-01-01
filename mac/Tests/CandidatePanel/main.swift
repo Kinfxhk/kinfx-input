@@ -231,6 +231,25 @@ paged.candidates = ordinary.map { ($0, "") }
 paged.pageNo = 1
 paged.isLastPage = false
 paged.highlighted = 0
+// Deliver wheel events directly to the invisible view, without posting system input.
+var pagesA = 0, pagesB = 0
+func wheelEvent(at timestamp: CGEventTimestamp) -> NSEvent? {
+  let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0)
+  wheel?.timestamp = timestamp
+  return wheel.flatMap { NSEvent(cgEvent: $0) }
+}
+panel.show(paged, below: caret, vertical: true, owner: ObjectIdentifier(ownerA), onPage: { _ in pagesA += 1 })
+if let content = app.windows.first(where: { $0.isVisible })?.contentView,
+   let event = wheelEvent(at: 1_000_000_000), let queued = wheelEvent(at: 1_200_000_000) {
+  content.scrollWheel(with: event)
+  RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+  check(pagesA == 1, "wheel pages the active candidates")
+  content.scrollWheel(with: queued)
+  panel.show(paged, below: caret, vertical: true, owner: ObjectIdentifier(ownerB), onPage: { _ in pagesB += 1 })
+  RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+  check(pagesB == 0, "queued wheel event cannot page a replacement owner's candidates")
+} else { check(false, "wheel event fixture available") }
+panel.hide()
 panel.show(paged, below: caret, vertical: true)
 if let window = app.windows.first(where: { $0.isVisible }) {
   let content = window.contentView!

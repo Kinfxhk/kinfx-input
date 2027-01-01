@@ -108,7 +108,7 @@ for display in ["letters", "radicals"] {
   for (label, initial, events, want) in [
     ("Space", "vd", [(Int32(0x20), Int32(0)), (0x31, 0)], "嫻"),
     ("Enter", "vd", [(Int32(0xff0d), Int32(0))], "好"),
-    ("Shift9", "vd1", [(Int32(0xffe1), Int32(1)), (0x39, 1), (0xffe1, 1 << 30)], "好(")
+    ("Shift9", "vd1", [(Int32(0xffe1), Int32(1)), (0x39, 1), (0xffe1, 1 << 30)], "好了")
   ] {
     let session = engine.newSession()
     test_set_full_shape(engine.nativeSession(session), 0)

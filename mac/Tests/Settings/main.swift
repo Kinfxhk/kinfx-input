@@ -50,6 +50,14 @@ if let popup = popup {
   let reopened = SettingsWindow(engine: engine); reopened.alphaValue = 0
   let restored = descendants(reopened.contentView!).compactMap { $0 as? NSPopUpButton }.first { $0.identifier?.rawValue == "short_blur" }
   check(restored?.indexOfSelectedItem == 1, "reopened actual SettingsWindow restores commit")
+  var external = Settings.load(engine.settingsPath)
+  external["page_size"] = "5"
+  try Settings.save(external, to: engine.settingsPath)
+  popup.selectItem(at: 0)
+  check(popup.sendAction(popup.action, to: popup.target), "edit another option after external save")
+  let merged = Settings.load(engine.settingsPath)
+  check(merged["page_size"] == "5" && merged["short_blur"] == "letters", "a stale window preserves external edits")
+  check(controls.first { $0.identifier?.rawValue == "page_size" }?.indexOfSelectedItem == 1, "popups reflect merged settings")
 }
 check(NSWorkspace.shared.frontmostApplication?.processIdentifier == front, "frontmost PID unchanged")
 print("SETTINGS checks=\(checks) failures=\(failures)")
