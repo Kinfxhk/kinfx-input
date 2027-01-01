@@ -8,9 +8,7 @@ final class Board: UIView {
   var needsSwitch = false
   var bindSwitch: ((UIButton) -> Void)?
   private let q = Quick(
-    (try? String(
-      contentsOf: Bundle.main.url(forResource: "kinfx_quick.dict", withExtension: "yaml")!,
-      encoding: .utf8)) ?? "")
+    dictionaryURL: Bundle.main.url(forResource: "kinfx_quick.dict", withExtension: "yaml"))
 
   private var english = false, shift = 0, symbols = 0, emoji = false, group = 0, expanded = false,
     numeric = false

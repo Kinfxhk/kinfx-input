@@ -2,11 +2,14 @@ import Foundation
 
 enum LineMove {
   static func offset(_ before: String, _ after: String, _ n: Int) -> Int {
-    let rows = (before + after).components(separatedBy: "\n")
-    let parts = before.components(separatedBy: "\n")
-    let target = min(rows.count - 1, max(0, parts.count - 1 + n))
-    return rows.prefix(target).reduce(0) { $0 + $1.utf16.count + 1 }
-      + rows[target].prefix(parts.last!.count).utf16.count - before.utf16.count
+    let text = before + after
+    let rows = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    let parts = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    let current = parts.count - 1
+    let target = current + min(rows.count - 1 - current, max(-current, n))
+    // Keep the grapheme column, including across a two-unit CRLF separator.
+    let end = rows[target].prefix(parts.last?.count ?? 0).endIndex
+    return end.utf16Offset(in: text) - before.utf16.count
   }
 }
 final class Quick {
@@ -61,6 +64,9 @@ final class Quick {
   }
   var pages: Int { (all.count + 8) / 9 }
   var visible: [String] { Array(all.dropFirst(page * 9).prefix(9)) }
+  convenience init(dictionaryURL: URL?) {
+    self.init(dictionaryURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "")
+  }
   init(_ text: String) {
     for row in text.split(separator: "\n").drop(while: { $0 != "..." }).dropFirst() {
       let pair = row.split(separator: "\t")
