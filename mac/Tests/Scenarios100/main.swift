@@ -123,6 +123,42 @@ final class ControllerFixture {
   deinit { c.deactivateServer(t) }
 }
 
+do {
+  let f = ControllerFixture()
+  f.flags(59, .control)
+  f.flags(56, [.control, .shift])
+  f.flags(55, [.control, .shift, .command])
+  f.flags(55, [.control, .shift])
+  f.flags(56, .control)
+  f.flags(59, [])
+  check(!e.option(f.sid, "ascii_mode"), "Command joining Ctrl+Shift cancels the language switch")
+  f.flags(59, .control)
+  f.flags(56, [.control, .shift])
+  f.flags(56, .control)
+  f.flags(59, [])
+  check(e.option(f.sid, "ascii_mode"), "the next bare Ctrl+Shift still switches language")
+}
+do {
+  let f = ControllerFixture()
+  f.flags(55, .command)
+  f.flags(58, [.command, .option])
+  f.flags(56, [.command, .option, .shift])
+  f.flags(58, [.command, .shift])
+  f.flags(56, .command)
+  f.flags(55, [])
+  check(!e.option(f.sid, "ascii_mode"), "Option+Shift while Command is held keeps the language")
+}
+do {
+  let f = ControllerFixture()
+  f.type("vd")
+  precondition(f.t.hasMarkedText())
+  f.c.deactivateServer(nil)
+  check(!e.hasPending(f.sid), "clientless deactivation clears native input")
+  let next = QAClient(frame: f.t.frame)
+  f.c.commitComposition(next)
+  check(next.string.isEmpty, "clientless deactivation cannot replay text into another client")
+}
+
 // =========================================================================
 // A. ORTHODOX SUCHENG PRIORITY (Windows 11 Quick order & touch ergonomics)
 // =========================================================================

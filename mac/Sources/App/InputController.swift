@@ -606,10 +606,15 @@ final class KINFXInputController: IMKInputController {
       engine.flush(session)
     } else {
       _ = leftShift.cancel()
+      pendingLetters = ""
       hasMarked = false
       lastMarkedText = ""
       lastMarkedCursor = 0
-      if session != 0 { engine.flush(session) }
+      if session != 0 {
+        // There is no client to receive a commit. Do not carry input across focus.
+        engine.abort(session)
+        engine.flush(session)
+      }
     }
     resyncModifiers()
     AppDelegate.panel.hide(owner: ObjectIdentifier(self))
